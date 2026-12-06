@@ -4,20 +4,29 @@
 
 <h1 align="center">影视熊手机版</h1>
 
-<p align="center">面向 Android 手机的 MacCMS 影视客户端。接入自己的资源站，把浏览、追剧和播放放在一个应用里。</p>
+<p align="center">把自己的片库带到手机上。从找片、选集到续播，都在影视熊里完成。</p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/版本-1.1.0-6656E8" alt="版本 1.1.0">
   <img src="https://img.shields.io/badge/Android-5.0%2B-167B55" alt="Android 5.0 及以上">
+  <a href="#项目进展"><img src="https://img.shields.io/badge/状态-持续开发中-2867B2" alt="持续开发中"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/许可证-MIT-343A46" alt="MIT 许可证"></a>
 </p>
 
 <p align="center">
+  <a href="#为什么做影视熊">项目初衷</a> ·
   <a href="#快速开始">快速开始</a> ·
-  <a href="#播放体验">播放体验</a> ·
-  <a href="#项目结构">项目结构</a> ·
-  <a href="#本地构建">本地构建</a>
+  <a href="#项目进展">项目进展</a> ·
+  <a href="https://github.com/robertshuai/YingShiXiong-Mobile/issues">反馈与建议</a>
 </p>
+
+## 为什么做影视熊
+
+> 我想做一个自己愿意每天打开的观影 App。
+
+在手机上追剧，经常得在多个视频 App 之间切换。同一部剧的片源、会员和观看记录分散在不同平台，打开网页找片时，又容易被广告和弹窗打断。我想把有权访问的片源接入一个顺手的播放器，让找片、播放和续播都回到同一个地方。
+
+影视熊就是这个想法的实践。我用 **Vibe Coding** 把日常观影时遇到的摩擦变成改进项，借助 AI 快速试做，再根据实际使用打磨。应用通过用户配置的 **MacCMS API** 读取片库，平台会员权益和内容访问权限仍由各服务提供方管理。
 
 ## 为手机观看优化
 
@@ -47,6 +56,22 @@
 3. 返回首页，浏览分类或搜索影片，打开详情并选择线路和剧集。
 
 影视熊需要接入可用的 MacCMS 视频 API。片库、线路和可下载内容取决于你配置的资源站。
+
+## 项目进展
+
+| 版本 | 状态 | 当前方向 |
+| --- | --- | --- |
+| **Android 手机版** | 持续维护与开发 | 打磨手机播放操作、资源站兼容性、投屏与离线体验。 |
+| **Android TV 版** | 规划与开发中 | 面向电视大屏和遥控器操作，后续将以独立项目公开。 |
+
+## 反馈与贡献
+
+遇到播放、搜索、投屏或下载问题，欢迎通过 **GitHub Issues** 反馈。功能建议也欢迎提交，可以直接说清楚你在哪个场景遇到了什么麻烦，希望应用怎么处理。
+
+- **报告 Bug**：附上应用版本、手机型号与 Android 版本、复现步骤，有截图或日志更好。提交前请遮盖站点凭据和个人信息。
+- **提出功能建议**：描述实际使用场景、现在的操作方式，以及你希望得到的结果。
+
+[浏览已有 Issues](https://github.com/robertshuai/YingShiXiong-Mobile/issues) · [提交反馈或功能建议](https://github.com/robertshuai/YingShiXiong-Mobile/issues/new)
 
 ## 项目结构
 

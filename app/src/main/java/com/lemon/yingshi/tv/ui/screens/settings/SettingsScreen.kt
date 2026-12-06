@@ -87,6 +87,7 @@ import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -1146,6 +1147,8 @@ private fun AboutSection(
     onStatsClick: () -> Unit
 ) {
     val s = LocalCompactUiScale.current
+    val uriHandler = LocalUriHandler.current
+    val projectUrl = "https://github.com/robertshuai/YingShiXiong-Mobile"
     val homeViewModel: com.lemon.yingshi.tv.ui.screens.home.HomeViewModel = hiltViewModel()
     val totalPlayTime by homeViewModel.playbackStatsService.totalPlaybackTimeMs.collectAsState(initial = 0L)
 
@@ -1205,15 +1208,31 @@ private fun AboutSection(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = "影视熊",
+                text = "影视熊手机版",
                 style = MaterialTheme.typography.headlineSmall,
                 color = TextPrimary
             )
             Text(
-                text = "由奥巴熊开发。支持影视搜索、分类筛选和多线路播放，自动记录观看进度，方便下次续播。",
+                text = "由奥巴熊用 Vibe Coding 打造的专属观影应用。接入自己的 MacCMS 片库，把搜索、选集和续播放在同一个地方，少一些应用切换和网页广告打扰。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = TextSecondary
             )
+            Text(
+                text = "手机版持续维护与开发。电视版正在规划和开发，后续会以独立项目公开。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextSecondary
+            )
+            Text(
+                text = projectUrl,
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary
+            )
+            Button(onClick = { uriHandler.openUri(projectUrl) }) {
+                Text("GitHub 项目")
+            }
+            Button(onClick = { uriHandler.openUri("$projectUrl/issues") }) {
+                Text("报告问题或建议功能")
+            }
         }
     }
 }
