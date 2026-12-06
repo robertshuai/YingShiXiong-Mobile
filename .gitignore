@@ -1,0 +1,65 @@
+# Gradle files
+.gradle/
+build/
+**/build/
+!gradle/wrapper/gradle-wrapper.jar
+
+# Local configuration file (sdk path, etc)
+local.properties
+
+# Log files
+*.log
+log.txt
+
+# Android Studio
+.idea/
+*.iml
+*.ipr
+*.iws
+
+# Keystore files
+*.jks
+*.keystore
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Database files
+*.db
+*.sqlite
+*.sqlite3
+
+# Qoder specific
+.qoder/
+
+# Kotlin
+*.class
+*.kotlin_module
+
+# Generated files
+app/build/
+app/release/
+app/debug/
+
+# APK files
+*.apk
+
+# Private files
+密钥.txt
+*.key
+*.secret
+
+# Temporary files
+*.html
+*.md
+!README.md
+!LICENSE
+!NOTIFICATIONS_CONFIG.md
+!RELEASES/*.md
+
+# Local signing credentials
+/signing.local.properties
+
+# Packaged application assets
+!/shared/src/main/assets/maccms_admin.html
