@@ -14,6 +14,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/robertshuai/YingShiXiong-Mobile/releases"><strong>下载 Android 安装包</strong></a> ·
   <a href="#为什么做影视熊">项目初衷</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#项目进展">项目进展</a> ·
@@ -51,7 +52,7 @@
 
 ## 快速开始
 
-1. 构建并安装下方生成的 APK。当前源码对应 **v1.1.0**。
+1. 打开 [GitHub Releases](https://github.com/robertshuai/YingShiXiong-Mobile/releases)，在正式版本的 **Assets** 中下载 APK 并安装。也可以[从源码构建正式版](#本地构建)。
 2. 打开应用的 **设置中心**，进入资源站配置，添加自己的 MacCMS 服务器地址。
 3. 返回首页，浏览分类或搜索影片，打开详情并选择线路和剧集。
 
@@ -89,13 +90,11 @@
 准备 **JDK 17** 和 **Android SDK Platform 34**，在仓库根目录运行。
 
 ```bash
-./gradlew :app:assembleDebug
 ./gradlew :app:assembleRelease
 ```
 
 | 产物 | 输出路径 |
 | --- | --- |
-| Debug | `app/build/outputs/apk/debug/影视熊-v1.1.0-debug.apk` |
 | Release | `app/build/outputs/apk/release/影视熊-v1.1.0.apk` |
 
 应用 ID 为 `com.yingshixiong.mobile`，当前 `versionCode` 为 `10100`。
