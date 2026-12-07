@@ -37,7 +37,6 @@ import com.lemon.yingshi.tv.data.repository.MacCmsPlayerHelper
 import kotlinx.coroutines.CancellationException
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
-import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -51,6 +50,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.ButtonDefaults as MobileButtonDefaults
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -74,6 +81,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -102,7 +110,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.graphicsLayer
@@ -134,13 +141,10 @@ import com.lemon.yingshi.tv.ui.theme.DialogUiTokens
 import com.lemon.yingshi.tv.ui.theme.PrimaryYellow
 import com.lemon.yingshi.tv.ui.theme.SurfaceDark
 import com.lemon.yingshi.tv.ui.theme.TextPrimary
-import com.lemon.yingshi.tv.ui.theme.TvSelectableTokens
 import com.lemon.yingshi.tv.ui.theme.TextMuted
 import kotlinx.coroutines.CoroutineScope
 import kotlin.math.abs
 import kotlin.math.roundToInt
-import kotlin.math.max
-import kotlin.math.min
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -854,21 +858,39 @@ fun PlayerScreen(
                         val player = viewModel.getPlayer()
                         val mediaItem = player?.currentMediaItem
                         val duration = player?.duration ?: 0L
-                        val startPosition = player?.currentPosition ?: 0L
+                        val gestureStartPosition = player?.currentPosition ?: 0L
                         val startVolume = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
                         val maxVolume = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
                         val startBrightness = window.attributes.screenBrightness.takeIf { it >= 0f }
                             ?: (Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128) / 255f)
                         var swipe: PlayerSwipe? = null
+                        var awaitingBoost = down.position.x >= size.width / 2f && player?.isPlaying == true
+                        var previousPlaybackParameters: androidx.media3.common.PlaybackParameters? = null
 
                         try {
                             while (true) {
-                                val event = awaitPointerEvent()
+                                val event = if (awaitingBoost) {
+                                    val remaining = down.uptimeMillis + viewConfiguration.longPressTimeoutMillis -
+                                        android.os.SystemClock.uptimeMillis()
+                                    if (remaining > 0) withTimeoutOrNull(remaining) { awaitPointerEvent() } else null
+                                } else {
+                                    awaitPointerEvent()
+                                }
+                                if (event == null) {
+                                    awaitingBoost = false
+                                    if (player?.isPlaying == true && player.currentMediaItem == mediaItem) {
+                                        val previous = player.playbackParameters
+                                        previousPlaybackParameters = previous
+                                        player.playbackParameters = previous.withSpeed(3f)
+                                        swipeAdjustment = "3 倍速播放中"
+                                    }
+                                    continue
+                                }
                                 if (event.changes.size != 1) break
                                 val change = event.changes.single()
                                 if (change.id != down.id || change.isConsumed) break
                                 if (!change.pressed) {
-                                    if (swipe == null) {
+                                    if (swipe == null && previousPlaybackParameters == null) {
                                         toggleControlsFromPointer()
                                     } else if (swipe == PlayerSwipe.SEEK && player?.currentMediaItem == mediaItem) {
                                         swipeSeekPosition?.let(viewModel::seekTo)
@@ -877,9 +899,14 @@ fun PlayerScreen(
                                     break
                                 }
 
+                                if (previousPlaybackParameters != null) {
+                                    change.consume()
+                                    continue
+                                }
                                 val delta = change.position - down.position
                                 if (swipe == null) {
                                     if (delta.getDistance() < viewConfiguration.touchSlop) continue
+                                    awaitingBoost = false
                                     swipe = when {
                                         abs(delta.x) >= abs(delta.y) -> PlayerSwipe.SEEK
                                         down.position.x < size.width / 2f -> PlayerSwipe.BRIGHTNESS
@@ -893,7 +920,7 @@ fun PlayerScreen(
                                         if (duration > 0 && player?.isCurrentMediaItemSeekable == true) {
                                             val seekSpan = minOf(duration, 120_000L)
                                             val offset = (delta.x.toDouble() / size.width.coerceAtLeast(1) * seekSpan).toLong()
-                                            swipeSeekPosition = (startPosition + offset).coerceIn(0L, duration)
+                                            swipeSeekPosition = (gestureStartPosition + offset).coerceIn(0L, duration)
                                         }
                                     }
                                     PlayerSwipe.BRIGHTNESS -> {
@@ -915,6 +942,9 @@ fun PlayerScreen(
                                 }
                             }
                         } finally {
+                            previousPlaybackParameters?.let { previous ->
+                                if (viewModel.getPlayer() === player) player?.playbackParameters = previous
+                            }
                             swipeSeekPosition = null
                             swipeAdjustment = null
                         }
@@ -923,11 +953,13 @@ fun PlayerScreen(
         )
 
         val seekPreview = swipeSeekPosition
-        if (seekPreview != null && !showControls && playerState.duration > 0) {
+        if (seekPreview != null && playerState.duration > 0) {
             PlaybackReadout(
                 "${formatDuration(seekPreview)} / ${formatDuration(playerState.duration)}",
                 Modifier.align(Alignment.Center)
             )
+        }
+        if (seekPreview != null && !showControls && playerState.duration > 0) {
             val progress = (seekPreview.toDouble() / playerState.duration).toFloat().coerceIn(0f, 1f)
             Box(
                 modifier = Modifier.align(Alignment.BottomCenter)
@@ -1239,11 +1271,25 @@ fun PlayerScreen(
         }
         
         // 投屏设备选择与远控弹窗
+        val seriesTitle = currentTitle ?: title.orEmpty()
+        val castEpisodes = remember(episodeList, seriesTitle) {
+            episodeList.sortedBy { it.episodeNumber }.map { episode ->
+                val label = EpisodeLabelFormatter.build(episode.episodeNumber, episode.title, seriesTitle)
+                com.lemon.yingshi.tv.ui.components.CastEpisode(
+                    id = episode.id,
+                    title = "$seriesTitle $label".trim(),
+                    url = episode.path.orEmpty()
+                )
+            }
+        }
         com.lemon.yingshi.tv.ui.components.CastDeviceDialog(
             show = showCastDialog,
             mediaTitle = if (!currentEpisodeTitle.isNullOrBlank()) "${currentTitle ?: title ?: ""} $currentEpisodeTitle" else (currentTitle ?: title ?: ""),
             mediaUrl = currentCastUrl,
-            onDismiss = { showCastDialog = false }
+            onDismiss = { showCastDialog = false },
+            getStartPositionMs = { viewModel.getPlayer()?.currentPosition ?: 0L },
+            episodes = castEpisodes,
+            currentEpisodeId = sessionEpisodeId
         )
         
         if (showErrorDialog) {
@@ -2024,13 +2070,7 @@ private fun PlayerControls(
     }
 }
 
-private fun FocusRequester.tryRequestFocus(): Boolean =
-    runCatching {
-        requestFocus()
-        true
-    }.getOrDefault(false)
-
-@OptIn(ExperimentalTvMaterial3Api::class, ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun EpisodeListPanel(
     episodes: List<PlayerViewModel.EpisodeListItem>,
@@ -2039,312 +2079,114 @@ private fun EpisodeListPanel(
     onSelectEpisode: (PlayerViewModel.EpisodeListItem) -> Unit,
     onUserInteraction: () -> Unit
 ) {
-    val sortedEpisodes = remember(episodes) { episodes.sortedBy { it.episodeNumber } }
-    val currentIndex = sortedEpisodes.indexOfFirst { it.id == currentEpisodeId }
-        .let { if (it >= 0) it else 0 }
+    val pages = remember(episodes) { episodes.sortedBy { it.episodeNumber }.chunked(18) }
+    if (pages.isEmpty()) return
 
-    val gridColumns = 3
-    val episodesPerPage = 18
-    val gridSpacing = 8.dp
-    val buttonWidth = 96.dp
-    val buttonHeight = 44.dp
-    val panelPadding = 20.dp
-    val totalPages = max(1, (sortedEpisodes.size + episodesPerPage - 1) / episodesPerPage)
-    val initialPage = (currentIndex / episodesPerPage).coerceIn(0, totalPages - 1)
-    val hasPagination = totalPages > 1
+    val initialPage = pages.indexOfFirst { page -> page.any { it.id == currentEpisodeId } }.coerceAtLeast(0)
+    var pageIndex by remember(pages, currentEpisodeId) { mutableIntStateOf(initialPage) }
+    val page = pages[pageIndex]
+    val pageButtonColors = MobileButtonDefaults.textButtonColors(
+        contentColor = PrimaryYellow,
+        disabledContentColor = TextMuted.copy(alpha = 0.55f)
+    )
 
-    var currentPage by remember(sortedEpisodes) { mutableIntStateOf(initialPage) }
-    val safePage = currentPage.coerceIn(0, totalPages - 1)
-
-    val pageEpisodes = sortedEpisodes
-        .drop(safePage * episodesPerPage)
-        .take(episodesPerPage)
-    val gridRowData = pageEpisodes.chunked(gridColumns)
-    val pageStart = safePage * episodesPerPage
-    val pageEnd = min(pageStart + episodesPerPage, sortedEpisodes.size)
-    val focusIndexInPage = if (currentIndex in pageStart until pageEnd) {
-        currentIndex - pageStart
-    } else {
-        0
-    }.coerceIn(0, (pageEpisodes.size - 1).coerceAtLeast(0))
-
-    val cellFocusRequesters = remember(safePage, pageEpisodes.size) {
-        List(pageEpisodes.size) { FocusRequester() }
-    }
-    val prevPageFocusRequester = remember { FocusRequester() }
-    val nextPageFocusRequester = remember { FocusRequester() }
-    val fallbackFocusRequester = remember { FocusRequester() }
-    val initialFocusRequester = cellFocusRequesters.getOrNull(focusIndexInPage) ?: fallbackFocusRequester
-
-    var lastInteractionAt by remember { mutableStateOf(System.currentTimeMillis()) }
-    val markInteraction = {
-        lastInteractionAt = System.currentTimeMillis()
-        onUserInteraction()
-    }
-
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(300)
-            val inactiveFor = System.currentTimeMillis() - lastInteractionAt
-            if (inactiveFor >= 5000) {
-                onDismiss()
-                break
-            }
-        }
-    }
-
-    LaunchedEffect(sortedEpisodes, currentEpisodeId) {
-        currentPage = initialPage
-    }
-
-    LaunchedEffect(safePage, sortedEpisodes, currentEpisodeId, focusIndexInPage, pageEpisodes.size) {
-        if (sortedEpisodes.isNotEmpty() && pageEpisodes.isNotEmpty()) {
-            delay(120)
-            cellFocusRequesters.getOrNull(focusIndexInPage)?.tryRequestFocus()
-        }
-    }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            dismissOnBackPress = false,
-            dismissOnClickOutside = false
-        )
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .focusProperties {
-                    exit = { FocusRequester.Cancel }
-                }
-                .onPreviewKeyEvent { keyEvent ->
-                    markInteraction()
-                    if (keyEvent.key == Key.Back && keyEvent.type == KeyEventType.KeyUp) {
-                        onDismiss()
-                        true
-                    } else {
-                        false
-                    }
-                }
-        ) {
+    Dialog(onDismissRequest = onDismiss) {
+        BoxWithConstraints {
             Column(
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 18.dp, bottom = 74.dp)
-                    .width(360.dp)
-                    .wrapContentHeight()
+                    .widthIn(max = 480.dp)
+                    .fillMaxWidth()
+                    .heightIn(max = maxHeight * 0.90f)
                     .background(DialogUiTokens.ContainerColor, RoundedCornerShape(DialogUiTokens.CornerRadius))
-                    .border(DialogUiTokens.BorderWidth, DialogUiTokens.BorderColor, RoundedCornerShape(DialogUiTokens.CornerRadius))
-                    .padding(panelPadding)
-                    .focusGroup()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = if (hasPagination) 8.dp else 12.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "播放列表",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = Color.White
-                    )
-                    if (hasPagination) {
-                        Text(
-                            text = "${safePage + 1}/$totalPages",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = TextMuted
-                        )
+                    Text("选集", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                    TextButton(onClick = onDismiss, colors = pageButtonColors) {
+                        Text("关闭")
                     }
                 }
 
-                if (hasPagination) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 10.dp),
+                key(pageIndex) {
+                    val selectedIndex = page.indexOfFirst { it.id == currentEpisodeId }.coerceAtLeast(0)
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 76.dp),
+                        state = rememberLazyGridState(initialFirstVisibleItemIndex = selectedIndex),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f, fill = false)
                     ) {
-                        Button(
-                            onClick = {
-                                markInteraction()
-                                currentPage = (safePage - 1).coerceAtLeast(0)
-                            },
-                            enabled = safePage > 0,
-                            colors = ButtonDefaults.colors(
-                                containerColor = SurfaceDark,
-                                focusedContainerColor = PrimaryYellow,
-                                contentColor = TextPrimary,
-                                focusedContentColor = Color.Black,
-                                disabledContainerColor = SurfaceDark.copy(alpha = 0.4f),
-                                disabledContentColor = TextMuted
-                            ),
-                            shape = ButtonDefaults.shape(shape = RoundedCornerShape(20.dp)),
-                            modifier = Modifier
-                                .focusRequester(prevPageFocusRequester)
-                                .focusProperties {
-                                    left = prevPageFocusRequester
-                                    right = nextPageFocusRequester
-                                    up = prevPageFocusRequester
-                                    down = initialFocusRequester
-                                }
-                        ) {
-                            Text(text = "上一页")
-                        }
-
-                        Button(
-                            onClick = {
-                                markInteraction()
-                                currentPage = (safePage + 1).coerceAtMost(totalPages - 1)
-                            },
-                            enabled = safePage < totalPages - 1,
-                            colors = ButtonDefaults.colors(
-                                containerColor = SurfaceDark,
-                                focusedContainerColor = PrimaryYellow,
-                                contentColor = TextPrimary,
-                                focusedContentColor = Color.Black,
-                                disabledContainerColor = SurfaceDark.copy(alpha = 0.4f),
-                                disabledContentColor = TextMuted
-                            ),
-                            shape = ButtonDefaults.shape(shape = RoundedCornerShape(20.dp)),
-                            modifier = Modifier
-                                .focusRequester(nextPageFocusRequester)
-                                .focusProperties {
-                                    left = prevPageFocusRequester
-                                    right = nextPageFocusRequester
-                                    up = nextPageFocusRequester
-                                    down = initialFocusRequester
-                                }
-                        ) {
-                            Text(text = "下一页")
-                        }
-                    }
-                }
-
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(gridSpacing)
-                ) {
-                    gridRowData.forEachIndexed { rowIndex, rowEpisodes ->
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(gridSpacing)
-                        ) {
-                            rowEpisodes.forEachIndexed { colIndex, episode ->
-                                val cellIndex = rowIndex * gridColumns + colIndex
-                                val isSelected = episode.id == currentEpisodeId
-                                val isFirstRow = rowIndex == 0
-                                val isLastRow = rowIndex == gridRowData.lastIndex
-                                val isFirstCol = colIndex == 0
-                                val isLastCol = colIndex == rowEpisodes.lastIndex
-                                val cellFocusRequester = cellFocusRequesters[cellIndex]
-                                val upTarget = when {
-                                    !isFirstRow -> {
-                                        val upIndex = cellIndex - gridColumns
-                                        if (upIndex in cellFocusRequesters.indices) {
-                                            cellFocusRequesters[upIndex]
-                                        } else {
-                                            cellFocusRequester
+                        items(page, key = { it.id }) { episode ->
+                            val selected = episode.id == currentEpisodeId
+                            val interactionSource = remember { MutableInteractionSource() }
+                            val focused by interactionSource.collectIsFocusedAsState()
+                            val highlighted = selected || focused
+                            Box(
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (highlighted) PrimaryYellow else SurfaceDark)
+                                    .selectable(
+                                        selected = selected,
+                                        interactionSource = interactionSource,
+                                        indication = androidx.compose.foundation.LocalIndication.current,
+                                        role = Role.Button,
+                                        onClick = {
+                                            onUserInteraction()
+                                            if (selected) onDismiss() else onSelectEpisode(episode)
                                         }
-                                    }
-                                    hasPagination -> prevPageFocusRequester
-                                    else -> cellFocusRequester
-                                }
-                                val downTarget = if (!isLastRow) {
-                                    val downIndex = cellIndex + gridColumns
-                                    if (downIndex in cellFocusRequesters.indices) {
-                                        cellFocusRequesters[downIndex]
-                                    } else {
-                                        cellFocusRequester
-                                    }
-                                } else {
-                                    cellFocusRequester
-                                }
-
-                                EpisodeListPageButton(
-                                    label = EpisodeLabelFormatter.cellLabel(
-                                        episode.episodeNumber,
-                                        episode.title
-                                    ),
-                                    isSelected = isSelected,
-                                    buttonWidth = buttonWidth,
-                                    buttonHeight = buttonHeight,
-                                    modifier = Modifier
-                                        .focusRequester(cellFocusRequester)
-                                        .focusProperties {
-                                            left = if (isFirstCol) cellFocusRequester else cellFocusRequesters[cellIndex - 1]
-                                            right = if (isLastCol) cellFocusRequester else cellFocusRequesters[cellIndex + 1]
-                                            up = upTarget
-                                            down = downTarget
-                                        }
-                                        .onPreviewKeyEvent { keyEvent ->
-                                            if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                                            when (keyEvent.key) {
-                                                Key.DirectionLeft -> isFirstCol
-                                                Key.DirectionRight -> isLastCol
-                                                Key.DirectionUp -> isFirstRow && !hasPagination
-                                                Key.DirectionDown -> isLastRow
-                                                else -> false
-                                            }
-                                        },
-                                    onFocus = markInteraction,
-                                    onClick = {
-                                        markInteraction()
-                                        onSelectEpisode(episode)
-                                    }
+                                    )
+                                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = EpisodeLabelFormatter.cellLabel(episode.episodeNumber, episode.title),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (highlighted) Color.Black else TextPrimary,
+                                    maxLines = 2,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                                 )
                             }
                         }
                     }
                 }
+
+                if (pages.size > 1) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(
+                            onClick = {
+                                pageIndex--
+                                onUserInteraction()
+                            },
+                            enabled = pageIndex > 0,
+                            colors = pageButtonColors
+                        ) { Text("上一页") }
+                        Text(
+                            text = "${pageIndex + 1} / ${pages.size}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextMuted
+                        )
+                        TextButton(
+                            onClick = {
+                                pageIndex++
+                                onUserInteraction()
+                            },
+                            enabled = pageIndex < pages.lastIndex,
+                            colors = pageButtonColors
+                        ) { Text("下一页") }
+                    }
+                }
             }
         }
-    }
-}
-
-@OptIn(ExperimentalTvMaterial3Api::class)
-@Composable
-private fun EpisodeListPageButton(
-    label: String,
-    isSelected: Boolean,
-    buttonWidth: Dp,
-    buttonHeight: Dp,
-    modifier: Modifier = Modifier,
-    onFocus: () -> Unit,
-    onClick: () -> Unit
-) {
-    var isFocused by remember { mutableStateOf(false) }
-    val highlighted = isSelected || isFocused
-
-    Button(
-        onClick = onClick,
-        colors = ButtonDefaults.colors(
-            containerColor = if (isSelected) TvSelectableTokens.selectedContainerColor else SurfaceDark.copy(alpha = 0.6f),
-            contentColor = TvSelectableTokens.selectedContentColor,
-            focusedContainerColor = TvSelectableTokens.focusedContainerColor,
-            focusedContentColor = TvSelectableTokens.focusedContentColor,
-            pressedContainerColor = TvSelectableTokens.focusedContainerColor,
-            pressedContentColor = TvSelectableTokens.focusedContentColor
-        ),
-        shape = ButtonDefaults.shape(shape = RoundedCornerShape(8.dp)),
-        modifier = modifier
-            .size(width = buttonWidth, height = buttonHeight)
-            .onFocusChanged { state ->
-                isFocused = state.isFocused
-                if (state.isFocused) onFocus()
-            }
-            .mousePrimaryClick { onClick() }
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium.copy(
-                fontWeight = if (highlighted) FontWeight.Bold else FontWeight.Normal
-            ),
-            color = TvSelectableTokens.contentColor(isFocused),
-            maxLines = 2,
-            softWrap = true
-        )
     }
 }
 

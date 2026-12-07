@@ -87,7 +87,7 @@
 
 ## 本地构建
 
-准备 **JDK 17** 和 **Android SDK Platform 34**，在仓库根目录运行。
+准备 **JDK 17** 和 **Android SDK Platform 34**。每次打包前递增 `:app` 的 `versionName` 和 `versionCode`，然后在仓库根目录构建一个正式 APK。
 
 ```bash
 ./gradlew :app:assembleRelease
@@ -95,9 +95,9 @@
 
 | 产物 | 输出路径 |
 | --- | --- |
-| Release | `app/build/outputs/apk/release/影视熊-v1.1.0.apk` |
+| Release | `app/build/outputs/apk/release/影视熊-v1.1.2.apk` |
 
-应用 ID 为 `com.yingshixiong.mobile`，当前 `versionCode` 为 `10100`。
+应用 ID 为 `com.yingshixiong.mobile`，当前 `versionCode` 为 `10102`。
 
 <details>
 <summary>配置本地签名</summary>

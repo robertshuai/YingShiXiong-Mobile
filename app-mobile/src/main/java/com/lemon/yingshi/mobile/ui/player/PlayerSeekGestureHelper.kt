@@ -13,7 +13,6 @@ import kotlin.math.abs
 class PlayerSeekGestureHelper(
     context: Context,
     private val targetView: View,
-    private val isTouchOnControls: (MotionEvent) -> Boolean,
     private val getDurationMs: () -> Long,
     private val getCurrentPositionMs: () -> Long,
     private val getSeekStepMs: () -> Long,
@@ -22,6 +21,8 @@ class PlayerSeekGestureHelper(
     private val onSeekCancel: () -> Unit,
     private val onSingleTap: () -> Unit,
     private val onInteraction: () -> Unit,
+    private val onBoostStart: () -> Boolean,
+    private val onBoostEnd: () -> Unit,
 ) {
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private val minFlingVelocity = ViewConfiguration.get(context).scaledMinimumFlingVelocity
@@ -30,6 +31,8 @@ class PlayerSeekGestureHelper(
     private var downY = 0f
     private var startPositionMs = 0L
     private var seeking = false
+    private var boosting = false
+    private var touchActive = false
     private var screenWidthPx = context.resources.displayMetrics.widthPixels
 
     private val gestureDetector = GestureDetector(
@@ -38,10 +41,14 @@ class PlayerSeekGestureHelper(
             override fun onDown(e: MotionEvent): Boolean = true
 
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                if (isTouchOnControls(e)) return false
                 onSingleTap()
-                onInteraction()
                 return true
+            }
+
+            override fun onLongPress(e: MotionEvent) {
+                if (e.x >= screenWidthPx / 2f) {
+                    boosting = onBoostStart()
+                }
             }
 
             override fun onFling(
@@ -50,7 +57,7 @@ class PlayerSeekGestureHelper(
                 velocityX: Float,
                 velocityY: Float
             ): Boolean {
-                if (e1 == null || seeking || isTouchOnControls(e1)) return false
+                if (e1 == null || seeking || boosting) return false
                 if (abs(velocityX) < minFlingVelocity) return false
                 if (abs(velocityX) <= abs(velocityY) * 1.2f) return false
 
@@ -71,13 +78,21 @@ class PlayerSeekGestureHelper(
     private val touchListener = View.OnTouchListener { view, event ->
         screenWidthPx = view.width.coerceAtLeast(1)
 
-        if (event.action == MotionEvent.ACTION_DOWN && isTouchOnControls(event)) {
-            seeking = false
-            return@OnTouchListener false
+        if (!touchActive && event.actionMasked != MotionEvent.ACTION_DOWN) return@OnTouchListener true
+
+        if (boosting) {
+            if (event.actionMasked == MotionEvent.ACTION_UP ||
+                event.actionMasked == MotionEvent.ACTION_CANCEL ||
+                event.actionMasked == MotionEvent.ACTION_POINTER_DOWN
+            ) {
+                cancel()
+            }
+            return@OnTouchListener true
         }
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                touchActive = true
                 downX = event.x
                 downY = event.y
                 startPositionMs = getCurrentPositionMs()
@@ -88,8 +103,9 @@ class PlayerSeekGestureHelper(
                 val dx = event.x - downX
                 val dy = event.y - downY
                 if (!seeking) {
-                    if (abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.2f) {
+                    if (getDurationMs() > 0 && abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.2f) {
                         seeking = true
+                        cancelDetector(event)
                         view.parent?.requestDisallowInterceptTouchEvent(true)
                         onInteraction()
                     } else {
@@ -97,14 +113,15 @@ class PlayerSeekGestureHelper(
                     }
                 }
                 val preview = previewPositionForDelta(dx)
-                onSeekPreview(preview, preview - startPositionMs)
+                if (preview != null) onSeekPreview(preview, preview - startPositionMs)
                 return@OnTouchListener true
             }
 
             MotionEvent.ACTION_UP -> {
+                touchActive = false
                 if (seeking) {
                     val preview = previewPositionForDelta(event.x - downX)
-                    onSeekCommit(preview)
+                    if (preview != null) onSeekCommit(preview) else onSeekCancel()
                     seeking = false
                     view.parent?.requestDisallowInterceptTouchEvent(false)
                     return@OnTouchListener true
@@ -112,13 +129,9 @@ class PlayerSeekGestureHelper(
                 return@OnTouchListener gestureDetector.onTouchEvent(event)
             }
 
-            MotionEvent.ACTION_CANCEL -> {
-                if (seeking) {
-                    onSeekCancel()
-                    seeking = false
-                    view.parent?.requestDisallowInterceptTouchEvent(false)
-                    return@OnTouchListener true
-                }
+            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
+                cancel()
+                return@OnTouchListener true
             }
         }
 
@@ -126,18 +139,38 @@ class PlayerSeekGestureHelper(
     }
 
     fun attach() {
-        targetView.isClickable = true
         targetView.setOnTouchListener(touchListener)
     }
 
+    fun cancel() {
+        val now = android.os.SystemClock.uptimeMillis()
+        val event = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0f, 0f, 0)
+        gestureDetector.onTouchEvent(event)
+        event.recycle()
+        if (seeking) onSeekCancel()
+        if (boosting) onBoostEnd()
+        touchActive = false
+        seeking = false
+        boosting = false
+        targetView.parent?.requestDisallowInterceptTouchEvent(false)
+    }
+
     fun detach() {
+        cancel()
         targetView.setOnTouchListener(null)
     }
 
+    private fun cancelDetector(event: MotionEvent) {
+        val cancel = MotionEvent.obtain(event)
+        cancel.action = MotionEvent.ACTION_CANCEL
+        gestureDetector.onTouchEvent(cancel)
+        cancel.recycle()
+    }
+
     /** 滑满屏约等于跳转 2 分钟，上限不超过总时长 */
-    private fun previewPositionForDelta(deltaX: Float): Long {
+    private fun previewPositionForDelta(deltaX: Float): Long? {
         val duration = getDurationMs()
-        if (duration <= 0) return 0L
+        if (duration <= 0) return null
         val maxDelta = minOf(120_000L, duration)
         val deltaMs = (deltaX / screenWidthPx * maxDelta).toLong()
         return (startPositionMs + deltaMs).coerceIn(0L, duration)

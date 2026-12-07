@@ -255,14 +255,14 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun setupSeekGestures() {
+        var restoreSpeed: (() -> Unit)? = null
         seekGestureHelper = PlayerSeekGestureHelper(
             context = this,
-            targetView = binding.root,
-            isTouchOnControls = { event -> isTouchOnControlArea(event.y) },
-            getDurationMs = { viewModel.playerState.value.duration },
-            getCurrentPositionMs = {
-                gesturePreviewPosition ?: viewModel.playerState.value.currentPosition
+            targetView = binding.playerGestureSurface,
+            getDurationMs = {
+                binding.playerView.player?.takeIf { it.isCurrentMediaItemSeekable }?.duration ?: 0L
             },
+            getCurrentPositionMs = { binding.playerView.player?.currentPosition ?: 0L },
             getSeekStepMs = { seekDurationMs },
             onSeekPreview = { previewMs, deltaMs ->
                 gesturePreviewPosition = previewMs
@@ -288,17 +288,27 @@ class PlayerActivity : AppCompatActivity() {
                 updateProgressUi(viewModel.playerState.value)
             },
             onSingleTap = { toggleControls() },
-            onInteraction = { showControlsTemporarily() }
+            onInteraction = { showControlsTemporarily() },
+            onBoostStart = {
+                val player = binding.playerView.player
+                if (player?.isPlaying == true) {
+                    val previous = player.playbackParameters
+                    player.playbackParameters = previous.withSpeed(3f)
+                    restoreSpeed = {
+                        if (binding.playerView.player === player) player.playbackParameters = previous
+                    }
+                    binding.speedBoostIndicator.isVisible = true
+                    true
+                } else {
+                    false
+                }
+            },
+            onBoostEnd = {
+                restoreSpeed?.invoke()
+                restoreSpeed = null
+                binding.speedBoostIndicator.isVisible = false
+            }
         ).also { it.attach() }
-    }
-
-    private fun isTouchOnControlArea(y: Float): Boolean {
-        if (!controlsVisible) return false
-        val topGuard = 80f * resources.displayMetrics.density
-        val bottomGuard = 170f * resources.displayMetrics.density
-        val height = binding.root.height
-        if (height <= 0) return false
-        return y < topGuard || y > height - bottomGuard
     }
 
     private fun showSeekFeedback(deltaMs: Long, previewMs: Long) {
@@ -613,6 +623,7 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun stopPlaybackAndRelease() {
+        seekGestureHelper?.cancel()
         isExiting = true
         detachVideoSizeOrientationListener()
         viewModel.pause()
@@ -623,6 +634,7 @@ class PlayerActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        seekGestureHelper?.cancel()
         if (!isChangingConfigurations && !isExiting) {
             viewModel.pause()
         }

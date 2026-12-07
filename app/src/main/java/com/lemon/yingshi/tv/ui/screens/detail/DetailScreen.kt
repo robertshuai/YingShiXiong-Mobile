@@ -593,11 +593,26 @@ private fun HeroSection(
                         )
                     }
 
+                    val castEpisodes = remember(episodes, media.title, media.type) {
+                        if (media.type == MediaType.MOVIE) {
+                            emptyList()
+                        } else {
+                            episodes.sortedBy { it.episodeNumber }.map { episode ->
+                                com.lemon.yingshi.tv.ui.components.CastEpisode(
+                                    id = episode.id,
+                                    title = "${media.title} · ${episode.title}",
+                                    url = episode.path.orEmpty()
+                                )
+                            }
+                        }
+                    }
                     com.lemon.yingshi.tv.ui.components.CastDeviceDialog(
                         show = showCastDialog,
                         mediaTitle = listOfNotNull(media.title, castEpisode?.title).joinToString(" · "),
                         mediaUrl = castEpisode?.path ?: media.path.orEmpty(),
-                        onDismiss = { showCastDialog = false }
+                        onDismiss = { showCastDialog = false },
+                        episodes = castEpisodes,
+                        currentEpisodeId = castEpisode?.id
                     )
                 }
         }

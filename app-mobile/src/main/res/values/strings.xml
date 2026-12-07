@@ -268,4 +268,5 @@
     <string name="offline_resume_all">全部开始</string>
     <string name="offline_paused">已暂停</string>
     <string name="offline_movie_label">正片</string>
+    <string name="player_speed_boost">3 倍速播放中</string>
 </resources>

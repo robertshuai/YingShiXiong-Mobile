@@ -12,6 +12,12 @@
         app:show_buffering="never"
         app:use_controller="false" />
 
+    <View
+        android:id="@+id/player_gesture_surface"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:importantForAccessibility="no" />
+
     <ImageButton
         android:id="@+id/center_play_button"
         android:layout_width="56dp"
@@ -289,6 +295,18 @@
             </LinearLayout>
         </LinearLayout>
     </FrameLayout>
+
+    <TextView
+        android:id="@+id/speed_boost_indicator"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:background="@drawable/bg_player_seek_feedback"
+        android:paddingHorizontal="16dp"
+        android:paddingVertical="12dp"
+        android:text="@string/player_speed_boost"
+        android:textColor="@color/primary_yellow"
+        android:visibility="gone" />
 
     <LinearLayout
         android:id="@+id/seek_feedback_overlay"

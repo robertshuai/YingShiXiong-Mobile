@@ -3,7 +3,9 @@ package com.lemon.yingshi.tv.cast
 import android.content.Context
 import android.net.wifi.WifiManager
 import android.util.Xml
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.xmlpull.v1.XmlPullParser
 import java.io.StringReader
@@ -12,6 +14,7 @@ import java.net.DatagramSocket
 import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.URL
+import java.util.Locale
 
 data class DlnaDevice(
     val udn: String,
@@ -24,6 +27,8 @@ data class DlnaDevice(
         const val AV_TRANSPORT_SERVICE = "urn:schemas-upnp-org:service:AVTransport:1"
     }
 }
+
+data class DlnaPosition(val elapsedSeconds: Long, val durationSeconds: Long)
 
 object DlnaCastManager {
 
@@ -88,7 +93,13 @@ object DlnaCastManager {
             }.distinctBy { it.udn.ifBlank { it.controlUrl } }
         }
 
-    suspend fun castMedia(device: DlnaDevice, mediaUrl: String, title: String): Result<Unit> =
+    /** Returns false if playback started but the requested position could not be applied. */
+    suspend fun castMedia(
+        device: DlnaDevice,
+        mediaUrl: String,
+        title: String,
+        startPositionMs: Long
+    ): Result<Boolean> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val uri = android.net.Uri.parse(mediaUrl)
@@ -136,6 +147,11 @@ object DlnaCastManager {
                     </s:Envelope>
                 """.trimIndent()
                 sendSoapAction(device, "Play", playBody)
+
+                val startSeconds = startPositionMs / 1000
+                startSeconds <= 0 || seekTo(device, startSeconds)
+            }.onFailure { error ->
+                if (error is CancellationException) throw error
             }
         }
 
@@ -152,6 +168,7 @@ object DlnaCastManager {
                 </s:Envelope>
             """.trimIndent()
             sendSoapAction(device, "Pause", body)
+            Unit
         }
     }
 
@@ -169,6 +186,7 @@ object DlnaCastManager {
                 </s:Envelope>
             """.trimIndent()
             sendSoapAction(device, "Play", body)
+            Unit
         }
     }
 
@@ -185,10 +203,91 @@ object DlnaCastManager {
                 </s:Envelope>
             """.trimIndent()
             sendSoapAction(device, "Stop", body)
+            Unit
         }
     }
 
-    private fun sendSoapAction(device: DlnaDevice, action: String, xmlBody: String) {
+    suspend fun getPosition(device: DlnaDevice): Result<DlnaPosition> = withContext(Dispatchers.IO) {
+        runCatching {
+            val response = sendSoapAction(device, "GetPositionInfo", transportBody(device, "GetPositionInfo"), readBody = true)
+            val parser = Xml.newPullParser()
+            parser.setInput(StringReader(response))
+            var elapsed: Long? = null
+            var duration = 0L
+            while (parser.next() != XmlPullParser.END_DOCUMENT) {
+                if (parser.eventType == XmlPullParser.START_TAG) {
+                    when (parser.name.substringAfter(':')) {
+                        "RelTime" -> elapsed = parseTime(parser.nextText())
+                        "TrackDuration" -> duration = parseTime(parser.nextText()) ?: 0L
+                    }
+                }
+            }
+            DlnaPosition(checkNotNull(elapsed) { "电视未返回播放进度" }, duration)
+        }
+    }
+
+    suspend fun seek(device: DlnaDevice, positionSeconds: Long): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching { sendSeek(device, positionSeconds.coerceAtLeast(0)) }
+    }
+
+    private fun parseTime(value: String): Long? {
+        val parts = value.trim().split(':')
+        if (parts.size != 3) return null
+        val hours = parts[0].toLongOrNull() ?: return null
+        val minutes = parts[1].toLongOrNull() ?: return null
+        val seconds = parts[2].substringBefore('.').toLongOrNull() ?: return null
+        if (hours !in 0..Int.MAX_VALUE.toLong() || minutes !in 0..59 || seconds !in 0..59) return null
+        return hours * 3600 + minutes * 60 + seconds
+    }
+
+    private fun transportBody(device: DlnaDevice, action: String, arguments: String = "") = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
+          <s:Body>
+            <u:$action xmlns:u="${device.serviceType}">
+              <InstanceID>0</InstanceID>
+              $arguments
+            </u:$action>
+          </s:Body>
+        </s:Envelope>
+    """.trimIndent()
+
+    private fun sendSeek(device: DlnaDevice, positionSeconds: Long) {
+        val target = String.format(
+            Locale.ROOT,
+            "%02d:%02d:%02d",
+            positionSeconds / 3600,
+            positionSeconds / 60 % 60,
+            positionSeconds % 60
+        )
+        sendSoapAction(
+            device, "Seek",
+            transportBody(device, "Seek", "<Unit>REL_TIME</Unit><Target>$target</Target>")
+        )
+    }
+
+    private suspend fun seekTo(device: DlnaDevice, positionSeconds: Long): Boolean {
+        // Some renderers reject Seek while the video is still loading.
+        for (retryDelayMs in listOf(0L, 500L, 1_000L, 2_000L)) {
+            delay(retryDelayMs)
+            try {
+                sendSeek(device, positionSeconds)
+                return true
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                // Playback can continue even if the device does not support seeking.
+            }
+        }
+        return false
+    }
+
+    private fun sendSoapAction(
+        device: DlnaDevice,
+        action: String,
+        xmlBody: String,
+        readBody: Boolean = false
+    ): String {
         val conn = (URL(device.controlUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 5000
@@ -203,6 +302,7 @@ object DlnaCastManager {
             if (code !in 200..299) {
                 throw IllegalStateException("投屏指令 $action 失败 (HTTP $code)")
             }
+            return if (readBody) conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() } else ""
         } finally {
             conn.disconnect()
         }
