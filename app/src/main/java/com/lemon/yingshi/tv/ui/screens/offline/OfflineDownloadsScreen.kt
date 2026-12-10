@@ -2,7 +2,6 @@ package com.lemon.yingshi.tv.ui.screens.offline
 
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.text.format.Formatter
 import android.widget.Toast
 import androidx.compose.foundation.background
@@ -46,12 +45,9 @@ import com.lemon.yingshi.tv.ui.theme.SurfaceDark
 import com.lemon.yingshi.tv.ui.theme.TextSecondary
 import com.lemon.yingshi.tv.ui.theme.TextPrimary
 import dagger.hilt.android.lifecycle.HiltViewModel
-import java.io.File
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 internal data class CacheEpisode(val id: String?, val title: String?, val url: String)
 
@@ -70,10 +66,14 @@ internal class OfflineDownloadsViewModel @Inject constructor(
         episodes: List<CacheEpisode>,
         onResult: (String) -> Unit
     ) = runAction(onResult) {
-        episodes.forEach { episode ->
+        val results = episodes.map { episode ->
             downloads.enqueueDownload(mediaId, episode.id, title, episode.title, posterUrl, episode.url)
         }
-        onResult("已提交缓存任务")
+        onResult(when {
+            results.isNotEmpty() && results.all { it.isCompleted } -> "所选内容已缓存"
+            results.isNotEmpty() && results.all { it.isPaused } -> "缓存已暂停，可在缓存列表继续"
+            else -> "已加入缓存队列"
+        })
     }
 
     fun pause(id: String, onResult: (String) -> Unit) = runAction(onResult) {
@@ -89,13 +89,9 @@ internal class OfflineDownloadsViewModel @Inject constructor(
     }
 
     fun play(context: Context, item: OfflineDownloadItem, onResult: (String) -> Unit) = runAction(onResult) {
-        val localUrl = item.localPlaybackUrl
-        val exists = withContext(Dispatchers.IO) {
-            val uri = localUrl?.let(Uri::parse)
-            uri?.scheme == "file" && uri.path?.let { File(it).let { file -> file.isFile && file.length() > 0 } } == true
-        }
-        if (!exists) {
-            onResult("缓存文件缺失，请删除后重新缓存")
+        val localUrl = downloads.validateLocalPlaybackUrl(item.localPlaybackUrl)
+        if (localUrl == null) {
+            onResult("缓存文件缺失，请重新缓存")
             return@runAction
         }
         val position = history.getLastWatchPosition(item.mediaId, item.episodeId)
@@ -261,6 +257,12 @@ internal fun CacheEpisodePicker(
     val downloads by viewModel.items.collectAsState(initial = emptyList())
     val downloadsByEpisode = downloads.filter { it.mediaId == mediaId }.associateBy { it.episodeId }
     var selected by remember(episodes) { mutableStateOf(emptySet<CacheEpisode>()) }
+    val eligibleSelection = selected.filter { episode ->
+        val existing = downloadsByEpisode[episode.id] ?: downloads.firstOrNull {
+            it.mediaId == mediaId && it.videoUrl == episode.url.trim() && it.isCompleted
+        }
+        existing == null || existing.status == OfflineDownloadStatus.FAILED
+    }
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier.fillMaxWidth().background(SurfaceDark).padding(16.dp),
@@ -272,7 +274,9 @@ internal fun CacheEpisodePicker(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 items(episodes) { episode ->
-                    val task = downloadsByEpisode[episode.id]
+                    val task = downloadsByEpisode[episode.id] ?: downloads.firstOrNull {
+                        it.mediaId == mediaId && it.videoUrl == episode.url.trim() && it.isCompleted
+                    }
                     val label = episode.title ?: title
                     CacheButton(
                         modifier = Modifier.fillMaxWidth(),
@@ -288,12 +292,12 @@ internal fun CacheEpisodePicker(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CacheButton(onClick = onDismiss) { Text("取消") }
-                CacheButton(enabled = selected.isNotEmpty(), onClick = {
-                    viewModel.enqueue(mediaId, title, posterUrl, episodes.filter { it in selected }) {
+                CacheButton(enabled = eligibleSelection.isNotEmpty(), onClick = {
+                    viewModel.enqueue(mediaId, title, posterUrl, eligibleSelection) {
                         Toast.makeText(context, it, Toast.LENGTH_SHORT).show()
                     }
                     onDismiss()
-                }) { Text("缓存（${selected.size}）") }
+                }) { Text("缓存（${eligibleSelection.size}）") }
             }
         }
     }

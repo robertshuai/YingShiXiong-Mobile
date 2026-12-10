@@ -171,12 +171,15 @@ class OfflineDownloadManager @Inject constructor(
         }
     }
 
-    suspend fun resume(id: String) {
+    suspend fun resume(id: String, repairMissingFile: Boolean = false) {
         scheduleMutex.withLock {
             val entity = offlineDownloadDao.getDownloadById(id) ?: return
-            if (entity.status != OfflineDownloadStatus.PAUSED && entity.status != OfflineDownloadStatus.FAILED) return
+            val repair = repairMissingFile && entity.status == OfflineDownloadStatus.COMPLETED
+            if (!repair && entity.status != OfflineDownloadStatus.PAUSED && entity.status != OfflineDownloadStatus.FAILED) return
             offlineDownloadDao.updateDownload(entity.copy(
                 status = OfflineDownloadStatus.PENDING,
+                progress = if (repair) 0 else entity.progress,
+                localPlaybackUrl = if (repair) null else entity.localPlaybackUrl,
                 errorMessage = null,
                 updatedAt = System.currentTimeMillis()
             ))

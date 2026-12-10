@@ -95,9 +95,9 @@
 
 | 产物 | 输出路径 |
 | --- | --- |
-| Release | `app/build/outputs/apk/release/影视熊-v1.1.2.apk` |
+| Release | `app/build/outputs/apk/release/影视熊-v1.1.5.apk` |
 
-应用 ID 为 `com.yingshixiong.mobile`，当前 `versionCode` 为 `10102`。
+应用 ID 为 `com.yingshixiong.mobile`，当前 `versionCode` 为 `10105`。
 
 <details>
 <summary>配置本地签名</summary>

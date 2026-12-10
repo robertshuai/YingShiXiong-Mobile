@@ -21,6 +21,10 @@ data class MacCmsPlayerEpisode(
 class MacCmsPlayerHelper @Inject constructor(
     private val macCmsRepository: MacCmsRepository
 ) {
+    suspend fun loadOverview(mediaId: String): String? = loadVod(mediaId)?.let { vod ->
+        vod.vodContent?.takeIf { it.isNotBlank() } ?: vod.vodBlurb
+    }
+
     suspend fun loadEpisodes(mediaId: String, episodeId: String?): List<MacCmsPlayerEpisode> {
         val vod = loadVod(mediaId) ?: return emptyList()
         val sourceIndex = episodeId?.let { MacCmsEpisodeRef.parse(it)?.sourceIndex } ?: 0
@@ -89,7 +93,7 @@ class MacCmsPlayerHelper @Inject constructor(
         currentEpisodeId: String?,
         direction: Int
     ): MacCmsPlayerEpisode? {
-        val episodes = loadEpisodes(mediaId, currentEpisodeId)
+        val episodes = loadEpisodes(mediaId, currentEpisodeId).sortedBy { it.episodeNumber }
         if (episodes.isEmpty()) return null
         val currentIndex = currentEpisodeId?.let { id ->
             episodes.indexOfFirst { it.id == id }

@@ -372,7 +372,7 @@ class PlayerService @Inject constructor(
 
     fun togglePlayPause() {
         exoPlayer?.let { player ->
-            if (player.isPlaying) {
+            if (player.playWhenReady) {
                 player.pause()
             } else {
                 player.play()

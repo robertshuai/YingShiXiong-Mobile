@@ -33,6 +33,13 @@ interface OfflineDownloadDao {
     )
     suspend fun findDownload(serverUrl: String, mediaId: String, episodeId: String?): OfflineDownloadEntity?
 
+    @Query("""
+        SELECT * FROM offline_downloads
+        WHERE serverUrl = :serverUrl AND mediaId = :mediaId AND videoUrl = :videoUrl
+        ORDER BY CASE WHEN status = 'completed' THEN 0 ELSE 1 END, updatedAt DESC
+    """)
+    suspend fun findDownloadsByUrl(serverUrl: String, mediaId: String, videoUrl: String): List<OfflineDownloadEntity>
+
     @Query("SELECT COUNT(*) FROM offline_downloads WHERE serverUrl = :serverUrl")
     fun observeDownloadCount(serverUrl: String): Flow<Int>
 

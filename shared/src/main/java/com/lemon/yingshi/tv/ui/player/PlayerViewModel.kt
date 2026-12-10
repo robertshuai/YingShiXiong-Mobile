@@ -41,6 +41,7 @@ class PlayerViewModel @Inject constructor(
     private val watchHistoryService: WatchHistoryService,
     private val playbackStatsService: PlaybackStatsService,
     private val mediaUrlResolver: MediaUrlResolver,
+    private val offlineDownloads: com.lemon.yingshi.tv.domain.service.OfflineDownloadService,
     private val macCmsPlayerHelper: MacCmsPlayerHelper,
     private val skipConfigRepository: SkipConfigRepository,
     private val coverStore: WatchHistoryCoverStore,
@@ -393,7 +394,13 @@ class PlayerViewModel @Inject constructor(
                         "videoPath=${videoPath.take(300)}"
                 )
                 
-                val result = mediaUrlResolver.resolvePlaybackUrl(videoPath)
+                val mediaId = currentMediaId
+                val localUrl = if (videoPath.startsWith("file:")) {
+                    offlineDownloads.validateLocalPlaybackUrl(videoPath)
+                } else {
+                    mediaId?.let { offlineDownloads.findLocalPlaybackUrl(it, currentEpisodeId, historyVideoUrl) }
+                }
+                val result = mediaUrlResolver.resolvePlaybackUrl(localUrl ?: if (videoPath.startsWith("file:")) historyVideoUrl else videoPath)
                 if (!isPlaybackSessionActive(session)) return@launch
                 
                 if (result.isSuccess) {
@@ -738,6 +745,8 @@ class PlayerViewModel @Inject constructor(
         val mediaId = currentMediaId ?: return emptyList()
         return macCmsPlayerHelper.loadPlaybackLines(mediaId, currentEpisodeId)
     }
+
+    suspend fun getOverview(mediaId: String): String? = macCmsPlayerHelper.loadOverview(mediaId)
 
     suspend fun getEpisodeList(): List<EpisodeListItem> {
         val mediaId = currentMediaId ?: return emptyList()

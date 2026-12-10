@@ -4,6 +4,9 @@ import com.lemon.yingshi.tv.data.local.database.dao.OfflineDownloadDao
 import com.lemon.yingshi.tv.data.local.database.entity.OfflineDownloadEntity
 import com.lemon.yingshi.tv.data.local.database.entity.OfflineDownloadStatus
 import com.lemon.yingshi.tv.data.preferences.MacCmsPreferences
+import android.net.Uri
+import java.io.File
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
@@ -93,6 +96,27 @@ class OfflineDownloadService @Inject constructor(
         return offlineDownloadDao.findDownload(currentServerUrl(), mediaId, episodeId)?.toItem()
     }
 
+    suspend fun findLocalPlaybackUrl(mediaId: String, episodeId: String?, videoUrl: String): String? =
+        withContext(Dispatchers.IO) {
+            val serverUrl = currentServerUrl()
+            val exact = offlineDownloadDao.findDownload(serverUrl, mediaId, episodeId)
+            exact?.validLocalPlaybackUrl() ?: offlineDownloadDao
+                .findDownloadsByUrl(serverUrl, mediaId, videoUrl.trim())
+                .firstNotNullOfOrNull { it.validLocalPlaybackUrl() }
+        }
+
+    suspend fun validateLocalPlaybackUrl(url: String?): String? =
+        withContext(Dispatchers.IO) { url?.takeIf { it.isPlayableFile() } }
+
+    private fun OfflineDownloadEntity.validLocalPlaybackUrl(): String? =
+        localPlaybackUrl?.takeIf { status == OfflineDownloadStatus.COMPLETED && it.isPlayableFile() }
+
+    private fun String.isPlayableFile(): Boolean {
+        val uri = Uri.parse(this)
+        val path = uri.path ?: return false
+        return uri.scheme == "file" && File(path).let { it.isFile && it.length() > 0 }
+    }
+
     suspend fun enqueueDownload(
         mediaId: String,
         episodeId: String?,
@@ -103,11 +127,23 @@ class OfflineDownloadService @Inject constructor(
     ): OfflineDownloadItem = enqueueMutex.withLock {
         val serverUrl = currentServerUrl()
         val id = buildDownloadId(serverUrl, mediaId, episodeId)
-        val existing = offlineDownloadDao.findDownload(serverUrl, mediaId, episodeId)
+        val exact = offlineDownloadDao.findDownload(serverUrl, mediaId, episodeId)
+        val candidates = (listOfNotNull(exact) +
+            offlineDownloadDao.findDownloadsByUrl(serverUrl, mediaId, videoUrl.trim())).distinctBy { it.id }
+        val completed = withContext(Dispatchers.IO) {
+            candidates.firstOrNull { it.validLocalPlaybackUrl() != null }
+        }
+        if (completed != null) return completed.toItem()
+
+        val existing = candidates.firstOrNull { it.status != OfflineDownloadStatus.COMPLETED }
         if (existing != null) {
-            if (existing.status == OfflineDownloadStatus.FAILED) offlineDownloadManager.resume(existing.id)
+            if (existing.status == OfflineDownloadStatus.FAILED) {
+                offlineDownloadManager.resume(existing.id)
+                return existing.copy(status = OfflineDownloadStatus.PENDING).toItem()
+            }
             return existing.toItem()
         }
+        if (exact != null) offlineDownloadManager.delete(exact.id)
 
         val entity = OfflineDownloadEntity(
             id = id,
@@ -129,7 +165,12 @@ class OfflineDownloadService @Inject constructor(
 
     suspend fun pauseDownload(id: String) = offlineDownloadManager.pause(id)
 
-    suspend fun resumeDownload(id: String) = offlineDownloadManager.resume(id)
+    suspend fun resumeDownload(id: String) {
+        val item = offlineDownloadDao.getDownloadById(id) ?: return
+        val missingFile = item.status == OfflineDownloadStatus.COMPLETED &&
+            validateLocalPlaybackUrl(item.localPlaybackUrl) == null
+        offlineDownloadManager.resume(id, repairMissingFile = missingFile)
+    }
 
     suspend fun pauseAllDownloads() {
         offlineDownloadManager.pauseAll(currentServerUrl())
@@ -163,7 +204,8 @@ class OfflineDownloadService @Inject constructor(
             episodeTitle = episodeTitle,
             posterUrl = posterUrl,
             videoUrl = videoUrl,
-            status = status,
+            status = if (status == OfflineDownloadStatus.COMPLETED && validLocalPlaybackUrl() == null)
+                OfflineDownloadStatus.FAILED else status,
             progress = progress,
             localPlaybackUrl = localPlaybackUrl,
             errorMessage = errorMessage,

@@ -2,6 +2,7 @@
 
 package com.lemon.yingshi.tv.ui.player
 
+import android.content.res.Configuration
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -37,6 +38,12 @@ import com.lemon.yingshi.tv.data.repository.MacCmsPlayerHelper
 import kotlinx.coroutines.CancellationException
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -66,6 +73,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.BatteryStd
 import androidx.compose.material.icons.filled.Lock
@@ -106,6 +114,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontFamily
@@ -115,7 +124,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.lemon.yingshi.tv.ui.screens.offline.CacheEpisode
@@ -126,8 +134,6 @@ import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import androidx.tv.material3.Button
 import androidx.tv.material3.ButtonDefaults
-import androidx.tv.material3.Card
-import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Icon
 import androidx.tv.material3.IconButton
@@ -142,6 +148,7 @@ import com.lemon.yingshi.tv.ui.theme.PrimaryYellow
 import com.lemon.yingshi.tv.ui.theme.SurfaceDark
 import com.lemon.yingshi.tv.ui.theme.TextPrimary
 import com.lemon.yingshi.tv.ui.theme.TextMuted
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.CoroutineScope
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -297,15 +304,6 @@ fun PlayerScreen(
     var playbackLines by remember { mutableStateOf<List<MacCmsPlayerHelper.PlaybackLine>?>(null) }
     val uiScope = rememberCoroutineScope()
 
-    // 续播提示：有起播位置时弹窗 3 秒（播放继续进行）
-    var showResumePrompt by remember(startPosition) { mutableStateOf(startPosition > 0L) }
-    LaunchedEffect(showResumePrompt) {
-        if (showResumePrompt) {
-            delay(8000)
-            showResumePrompt = false
-        }
-    }
-    
     // 当前播放的标题（可在切换剧集时更新）
     var currentTitle by remember { mutableStateOf(title) }
     var currentEpisodeTitle by remember { mutableStateOf(episodeTitle) }
@@ -320,6 +318,7 @@ fun PlayerScreen(
     var currentCastUrl by remember(videoUrl) { mutableStateOf(videoUrl) }
     val playingOffline = currentCastUrl.startsWith("file:", ignoreCase = true)
     val currentDownload = downloads.firstOrNull { it.mediaId == mediaId && it.episodeId == sessionEpisodeId }
+        ?: downloads.firstOrNull { it.mediaId == mediaId && it.videoUrl == currentCastUrl.trim() && it.isCompleted }
 
     /** 任一模态打开时，勿自动隐藏控制栏 / 勿 clearFocus 抢播放器根焦点（否则会打断对话框） */
     val blockingOverlayDialogsOpen =
@@ -425,24 +424,60 @@ fun PlayerScreen(
         onBackPressed()
     }
     
-    // 设置剧集导航回调
-    LaunchedEffect(Unit) {
-        viewModel.setEpisodeNavigationCallback { videoUrl, title, episodeTitle, mediaId, episodeId, startPosition ->
-            // 启动新的播放器 Activity
-            val intent = android.content.Intent(context, PlayerActivity::class.java).apply {
-                putExtra(PlayerActivity.EXTRA_VIDEO_URL, videoUrl)
-                putExtra(PlayerActivity.EXTRA_TITLE, title)
-                putExtra(PlayerActivity.EXTRA_EPISODE_TITLE, episodeTitle)
-                putExtra(PlayerActivity.EXTRA_MEDIA_ID, mediaId)
-                putExtra(PlayerActivity.EXTRA_EPISODE_ID, episodeId)
-                putExtra(PlayerActivity.EXTRA_START_POSITION, startPosition)
+    var episodeSwitchJob by remember { mutableStateOf<Job?>(null) }
+
+    fun switchEpisode(url: String, label: String, targetMediaId: String, targetEpisodeId: String) {
+        if (episodeSwitchJob?.isActive == true || targetEpisodeId == sessionEpisodeId || url.isBlank()) return
+        episodeSwitchJob = uiScope.launch {
+            try {
+                viewModel.saveWatchProgressBeforeEpisodeSelectionSwitch()
+                val resumePosition = viewModel.getResumeStartPositionForEpisodeSelection(targetEpisodeId)
+                viewModel.setMediaInfo(targetMediaId, targetEpisodeId)
+                sessionEpisodeId = targetEpisodeId
+                currentEpisodeTitle = label
+                currentCastUrl = url
+                viewModel.prepareMedia(url, currentTitle, label, resumePosition)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                android.widget.Toast.makeText(context, "切换剧集失败，请重试", android.widget.Toast.LENGTH_SHORT).show()
             }
-            context.startActivity(intent)
-            // 关闭当前播放器
-            exitPlayback()
         }
     }
-    
+
+    fun selectEpisode(episode: PlayerViewModel.EpisodeListItem) {
+        showEpisodeListDialog = false
+        val id = mediaId ?: return
+        val label = EpisodeLabelFormatter.build(episode.episodeNumber, episode.title, currentTitle)
+        switchEpisode(episode.path.orEmpty(), label, id, episode.id)
+    }
+
+    val navigateToEpisode by rememberUpdatedState(::switchEpisode)
+    LaunchedEffect(Unit) {
+        viewModel.setEpisodeNavigationCallback { url, _, label, id, targetEpisodeId, _ ->
+            if (id != null && targetEpisodeId != null) {
+                navigateToEpisode(url, label.orEmpty(), id, targetEpisodeId)
+            }
+        }
+    }
+
+    val portrait = LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT
+    var overview by remember(mediaId) { mutableStateOf<String?>(null) }
+    LaunchedEffect(mediaId, portrait) {
+        if (portrait && mediaId != null && overview == null) {
+            try {
+                overview = viewModel.getOverview(mediaId)?.let {
+                    androidx.core.text.HtmlCompat.fromHtml(it, androidx.core.text.HtmlCompat.FROM_HTML_MODE_COMPACT)
+                        .toString().trim()
+                }.orEmpty()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                overview = ""
+            }
+        }
+    }
+
     // 显示提示消息
     LaunchedEffect(episodeMessage) {
         if (episodeMessage != null) {
@@ -780,9 +815,13 @@ fun PlayerScreen(
         }
     }
 
+    Column(
+        Modifier.fillMaxSize().background(BackgroundDark)
+            .then(if (portrait) Modifier.statusBarsPadding().navigationBarsPadding() else Modifier)
+    ) {
     Box(
         modifier = Modifier
-            .fillMaxSize()
+            .then(if (portrait) Modifier.fillMaxWidth().aspectRatio(16f / 9f) else Modifier.fillMaxSize())
             .background(BackgroundDark)
             .focusProperties {
                 // 控制栏显示时，根容器不参与焦点竞争，避免首按先落在根节点
@@ -853,100 +892,122 @@ fun PlayerScreen(
                 .fillMaxSize()
                 .pointerInput(screenLocked, blockingOverlayDialogsOpen, currentCastUrl, audio, window) {
                     if (screenLocked || blockingOverlayDialogsOpen) return@pointerInput
-                    awaitEachGesture {
-                        val down = awaitFirstDown()
-                        val player = viewModel.getPlayer()
-                        val mediaItem = player?.currentMediaItem
-                        val duration = player?.duration ?: 0L
-                        val gestureStartPosition = player?.currentPosition ?: 0L
-                        val startVolume = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
-                        val maxVolume = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-                        val startBrightness = window.attributes.screenBrightness.takeIf { it >= 0f }
-                            ?: (Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128) / 255f)
-                        var swipe: PlayerSwipe? = null
-                        var awaitingBoost = down.position.x >= size.width / 2f && player?.isPlaying == true
-                        var previousPlaybackParameters: androidx.media3.common.PlaybackParameters? = null
+                    coroutineScope {
+                        var pendingTap: Job? = null
+                        var lastTapTime = 0L
+                        var lastTapPosition = androidx.compose.ui.geometry.Offset.Zero
+                        awaitEachGesture {
+                            val down = awaitFirstDown()
+                            val player = viewModel.getPlayer()
+                            val mediaItem = player?.currentMediaItem
+                            val duration = player?.duration ?: 0L
+                            val gestureStartPosition = player?.currentPosition ?: 0L
+                            val startVolume = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+                            val maxVolume = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                            val startBrightness = window.attributes.screenBrightness.takeIf { it >= 0f }
+                                ?: (Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128) / 255f)
+                            var swipe: PlayerSwipe? = null
+                            var awaitingBoost = down.position.x >= size.width / 2f && player?.isPlaying == true
+                            var previousPlaybackParameters: androidx.media3.common.PlaybackParameters? = null
 
-                        try {
-                            while (true) {
-                                val event = if (awaitingBoost) {
-                                    val remaining = down.uptimeMillis + viewConfiguration.longPressTimeoutMillis -
-                                        android.os.SystemClock.uptimeMillis()
-                                    if (remaining > 0) withTimeoutOrNull(remaining) { awaitPointerEvent() } else null
-                                } else {
-                                    awaitPointerEvent()
-                                }
-                                if (event == null) {
-                                    awaitingBoost = false
-                                    if (player?.isPlaying == true && player.currentMediaItem == mediaItem) {
-                                        val previous = player.playbackParameters
-                                        previousPlaybackParameters = previous
-                                        player.playbackParameters = previous.withSpeed(3f)
-                                        swipeAdjustment = "3 倍速播放中"
+                            try {
+                                while (true) {
+                                    val event = if (awaitingBoost) {
+                                        val remaining = down.uptimeMillis + viewConfiguration.longPressTimeoutMillis -
+                                            android.os.SystemClock.uptimeMillis()
+                                        if (remaining > 0) withTimeoutOrNull(remaining) { awaitPointerEvent() } else null
+                                    } else {
+                                        awaitPointerEvent()
                                     }
-                                    continue
-                                }
-                                if (event.changes.size != 1) break
-                                val change = event.changes.single()
-                                if (change.id != down.id || change.isConsumed) break
-                                if (!change.pressed) {
-                                    if (swipe == null && previousPlaybackParameters == null) {
-                                        toggleControlsFromPointer()
-                                    } else if (swipe == PlayerSwipe.SEEK && player?.currentMediaItem == mediaItem) {
-                                        swipeSeekPosition?.let(viewModel::seekTo)
-                                    }
-                                    change.consume()
-                                    break
-                                }
-
-                                if (previousPlaybackParameters != null) {
-                                    change.consume()
-                                    continue
-                                }
-                                val delta = change.position - down.position
-                                if (swipe == null) {
-                                    if (delta.getDistance() < viewConfiguration.touchSlop) continue
-                                    awaitingBoost = false
-                                    swipe = when {
-                                        abs(delta.x) >= abs(delta.y) -> PlayerSwipe.SEEK
-                                        down.position.x < size.width / 2f -> PlayerSwipe.BRIGHTNESS
-                                        else -> PlayerSwipe.VOLUME
-                                    }
-                                }
-                                change.consume()
-                                lastInteractionTime = System.currentTimeMillis()
-                                when (swipe) {
-                                    PlayerSwipe.SEEK -> {
-                                        if (duration > 0 && player?.isCurrentMediaItemSeekable == true) {
-                                            val seekSpan = minOf(duration, 120_000L)
-                                            val offset = (delta.x.toDouble() / size.width.coerceAtLeast(1) * seekSpan).toLong()
-                                            swipeSeekPosition = (gestureStartPosition + offset).coerceIn(0L, duration)
+                                    if (event == null) {
+                                        awaitingBoost = false
+                                        if (player?.isPlaying == true && player.currentMediaItem == mediaItem) {
+                                            val previous = player.playbackParameters
+                                            previousPlaybackParameters = previous
+                                            player.playbackParameters = previous.withSpeed(3f)
+                                            swipeAdjustment = "3 倍速播放中"
                                         }
+                                        continue
                                     }
-                                    PlayerSwipe.BRIGHTNESS -> {
-                                        val level = (startBrightness - delta.y / size.height.coerceAtLeast(1)).coerceIn(0.01f, 1f)
-                                        window.attributes = window.attributes.apply { screenBrightness = level }
-                                        swipeAdjustment = "亮度 ${(level * 100).roundToInt()}%"
-                                    }
-                                    PlayerSwipe.VOLUME -> {
-                                        if (maxVolume > 0) {
-                                            val level = (startVolume - delta.y / size.height.coerceAtLeast(1) * maxVolume)
-                                                .roundToInt().coerceIn(0, maxVolume)
-                                            if (level != audio.getStreamVolume(AudioManager.STREAM_MUSIC)) {
-                                                audio.setStreamVolume(AudioManager.STREAM_MUSIC, level, 0)
+                                    if (event.changes.size != 1) break
+                                    val change = event.changes.single()
+                                    if (change.id != down.id || change.isConsumed) break
+                                    if (!change.pressed) {
+                                        if (swipe == null && previousPlaybackParameters == null) {
+                                            val elapsed = change.uptimeMillis - lastTapTime
+                                            if (pendingTap?.isActive == true &&
+                                                elapsed in viewConfiguration.doubleTapMinTimeMillis..viewConfiguration.doubleTapTimeoutMillis &&
+                                                (change.position - lastTapPosition).getDistance() <= viewConfiguration.touchSlop * 4
+                                            ) {
+                                                pendingTap?.cancel()
+                                                pendingTap = null
+                                                viewModel.togglePlayPause()
+                                            } else {
+                                                pendingTap?.cancel()
+                                                lastTapTime = change.uptimeMillis
+                                                lastTapPosition = change.position
+                                                pendingTap = launch {
+                                                    delay(viewConfiguration.doubleTapTimeoutMillis)
+                                                    toggleControlsFromPointer()
+                                                }
                                             }
-                                            val actualVolume = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
-                                            swipeAdjustment = "音量 ${(actualVolume * 100f / maxVolume).roundToInt()}%"
+                                        } else if (swipe == PlayerSwipe.SEEK && player?.currentMediaItem == mediaItem) {
+                                            swipeSeekPosition?.let(viewModel::seekTo)
+                                        }
+                                        change.consume()
+                                        break
+                                    }
+
+                                    if (previousPlaybackParameters != null) {
+                                        change.consume()
+                                        continue
+                                    }
+                                    val delta = change.position - down.position
+                                    if (swipe == null) {
+                                        if (delta.getDistance() < viewConfiguration.touchSlop) continue
+                                        awaitingBoost = false
+                                        pendingTap?.cancel()
+                                        swipe = when {
+                                            abs(delta.x) >= abs(delta.y) -> PlayerSwipe.SEEK
+                                            down.position.x < size.width / 2f -> PlayerSwipe.BRIGHTNESS
+                                            else -> PlayerSwipe.VOLUME
+                                        }
+                                    }
+                                    change.consume()
+                                    lastInteractionTime = System.currentTimeMillis()
+                                    when (swipe) {
+                                        PlayerSwipe.SEEK -> {
+                                            if (duration > 0 && player?.isCurrentMediaItemSeekable == true) {
+                                                val seekSpan = minOf(duration, 120_000L)
+                                                val offset = (delta.x.toDouble() / size.width.coerceAtLeast(1) * seekSpan).toLong()
+                                                swipeSeekPosition = (gestureStartPosition + offset).coerceIn(0L, duration)
+                                            }
+                                        }
+                                        PlayerSwipe.BRIGHTNESS -> {
+                                            val level = (startBrightness - delta.y / size.height.coerceAtLeast(1)).coerceIn(0.01f, 1f)
+                                            window.attributes = window.attributes.apply { screenBrightness = level }
+                                            swipeAdjustment = "亮度 ${(level * 100).roundToInt()}%"
+                                        }
+                                        PlayerSwipe.VOLUME -> {
+                                            if (maxVolume > 0) {
+                                                val level = (startVolume - delta.y / size.height.coerceAtLeast(1) * maxVolume)
+                                                    .roundToInt().coerceIn(0, maxVolume)
+                                                if (level != audio.getStreamVolume(AudioManager.STREAM_MUSIC)) {
+                                                    audio.setStreamVolume(AudioManager.STREAM_MUSIC, level, 0)
+                                                }
+                                                val actualVolume = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+                                                swipeAdjustment = "音量 ${(actualVolume * 100f / maxVolume).roundToInt()}%"
+                                            }
                                         }
                                     }
                                 }
+                            } finally {
+                                previousPlaybackParameters?.let { previous ->
+                                    if (viewModel.getPlayer() === player) player?.playbackParameters = previous
+                                }
+                                swipeSeekPosition = null
+                                swipeAdjustment = null
                             }
-                        } finally {
-                            previousPlaybackParameters?.let { previous ->
-                                if (viewModel.getPlayer() === player) player?.playbackParameters = previous
-                            }
-                            swipeSeekPosition = null
-                            swipeAdjustment = null
                         }
                     }
                 }
@@ -983,7 +1044,7 @@ fun PlayerScreen(
         }
 
         // 顶部信息栏（隐藏时直接移除，避免不可见控件残留焦点）
-        if (showControls) {
+        if (showControls && !portrait) {
             PlayerTopBar(
                 title = currentTitle ?: "",
                 episodeTitle = currentEpisodeTitle,
@@ -1003,37 +1064,9 @@ fun PlayerScreen(
             )
         }
 
-        // 中央播放/暂停按钮（当暂停时显示）
         if (!screenLocked && !playerState.isPlaying && playerState.type == PlayerState.Type.READY) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
-            ) {
-                IconButton(
-                    onClick = { viewModel.play() },
-                    colors = IconButtonDefaults.colors(
-                        containerColor = Color.Transparent,
-                        focusedContainerColor = Color.Black.copy(alpha = 0.5f),
-                        pressedContainerColor = Color.Black.copy(alpha = 0.6f),
-                        contentColor = Color.White,
-                        focusedContentColor = PrimaryYellow
-                    ),
-                    modifier = Modifier
-                        .size(80.dp)
-                        .focusProperties {
-                            // 控制栏隐藏时，避免该按钮抢焦点显示成白色圆形
-                            canFocus = showControls
-                        }
-                        .mousePrimaryClick { viewModel.play() }
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.PlayArrow,
-                        contentDescription = "Play",
-                        tint = Color.White,
-                        modifier = Modifier.size(64.dp)
-                    )
-                }
-            }
+            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White,
+                modifier = Modifier.align(Alignment.Center).size(52.dp))
         }
 
         // 加载指示器（解析分享页 / 缓冲，已缓冲 >5s 或短暂缓冲不显示全屏）
@@ -1050,7 +1083,7 @@ fun PlayerScreen(
             }
         }
 
-        Column(
+        if (!portrait) Column(
             modifier = Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = 14.dp),
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -1098,7 +1131,7 @@ fun PlayerScreen(
             }
         }
 
-        if (showControls || screenLocked) {
+        if (!portrait && (showControls || screenLocked)) {
             PlayerEdgeIcon(
                 icon = if (screenLocked) Icons.Default.Lock else Icons.Default.LockOpen,
                 description = if (screenLocked) "解锁" else "锁定",
@@ -1165,7 +1198,7 @@ fun PlayerScreen(
         }
 
         // 底部控制栏（隐藏时直接移除，避免不可见控件残留焦点）
-        if (showControls) {
+        if (showControls && !portrait) {
             Box(modifier = Modifier.align(Alignment.BottomCenter)) {
                 PlayerControls(
                     playerState = seekPreview?.let { playerState.copy(currentPosition = it) } ?: playerState,
@@ -1216,42 +1249,13 @@ fun PlayerScreen(
             }
         }
 
-        // 续播提示弹窗：继续/从头（不影响后台播放）
-        if (showResumePrompt && startPosition > 0L) {
-            ResumeOrRestartPromptDialog(
-                startPositionMs = startPosition,
-                onContinue = { showResumePrompt = false },
-                onRestart = {
-                    showResumePrompt = false
-                    viewModel.restartFromBeginning()
-                }
-            )
-        }
-
         // 选集窗口（Dialog 隔离焦点，避免光标跑到播放器控件）
         if (showEpisodeListDialog && episodeList.isNotEmpty()) {
             EpisodeListPanel(
                 episodes = episodeList,
                 currentEpisodeId = sessionEpisodeId,
                 onDismiss = { showEpisodeListDialog = false },
-                onSelectEpisode = { episode ->
-                    showEpisodeListDialog = false
-                    CoroutineScope(Dispatchers.Main).launch {
-                        viewModel.saveWatchProgressBeforeEpisodeSelectionSwitch()
-                        val resumePositionMs = viewModel.getResumeStartPositionForEpisodeSelection(episode.id)
-                        val resolvedUrl = viewModel.resolvePlaybackUrl(episode.path ?: "")
-                        val newEpisodeTitle = EpisodeLabelFormatter.build(
-                            episode.episodeNumber,
-                            episode.title,
-                            currentTitle
-                        )
-                        viewModel.setMediaInfo(mediaId ?: "", episode.id)
-                        sessionEpisodeId = episode.id
-                        currentEpisodeTitle = newEpisodeTitle
-                        currentCastUrl = resolvedUrl
-                        viewModel.prepareMedia(resolvedUrl, currentTitle, newEpisodeTitle, resumePositionMs)
-                    }
-                },
+                onSelectEpisode = ::selectEpisode,
                 onUserInteraction = { lastInteractionTime = System.currentTimeMillis() }
             )
         }
@@ -1303,172 +1307,163 @@ fun PlayerScreen(
             )
         }
     }
-}
-
-@OptIn(ExperimentalTvMaterial3Api::class, ExperimentalComposeUiApi::class)
-@Composable
-private fun ResumeOrRestartPromptDialog(
-    startPositionMs: Long,
-    onContinue: () -> Unit,
-    onRestart: () -> Unit,
-) {
-    Dialog(
-        onDismissRequest = onContinue,
-        properties = DialogProperties(
-            dismissOnBackPress = true,
-            dismissOnClickOutside = false,
-            usePlatformDefaultWidth = false
-        )
-    ) {
-        Box(
-            modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center
-        ) {
-            ResumeOrRestartPromptContent(
-                startPositionMs = startPositionMs,
-                onContinue = onContinue,
-                onRestart = onRestart,
-                onClose = onContinue
+        if (portrait) {
+            val sorted = remember(episodeList) { episodeList.sortedBy { it.episodeNumber } }
+            val selected = sorted.indexOfFirst { it.id == sessionEpisodeId }
+            PortraitPlaybackControls(
+                playerState = playerState,
+                canPlayNext = selected >= 0 && selected < sorted.lastIndex,
+                onBack = exitPlayback,
+                onTogglePlayback = viewModel::togglePlayPause,
+                onNext = viewModel::seekToNext,
+                onSeek = viewModel::seekTo,
+                onFullscreen = onRotate,
+                onCast = {
+                    viewModel.pause()
+                    showCastDialog = true
+                }
             )
-        }
-    }
-}
-
-@OptIn(ExperimentalTvMaterial3Api::class, ExperimentalComposeUiApi::class)
-@Composable
-private fun ResumeOrRestartPromptContent(
-    startPositionMs: Long,
-    onContinue: () -> Unit,
-    onRestart: () -> Unit,
-    onClose: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val continueFocus = remember { FocusRequester() }
-    val restartFocus = remember { FocusRequester() }
-    val closeFocus = remember { FocusRequester() }
-    var continueFocused by remember { mutableStateOf(false) }
-    var restartFocused by remember { mutableStateOf(false) }
-    var closeFocused by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        delay(120)
-        continueFocus.requestFocus()
-    }
-
-    Card(
-        onClick = {}, // 仅用于承载样式；焦点由内部按钮接管
-        colors = CardDefaults.colors(containerColor = SurfaceDark.copy(alpha = 0.92f)),
-        modifier = modifier
-            .width(520.dp)
-            .onPreviewKeyEvent { keyEvent ->
-                // 锁定焦点在窗口内（方向键不外溢）
-                if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                when (keyEvent.key) {
-                    Key.DirectionUp,
-                    Key.DirectionDown -> true
-                    else -> false
-                }
+            val listState = rememberLazyListState()
+            LaunchedEffect(sorted, selected) {
+                if (selected >= 0) listState.scrollToItem(selected)
             }
-            .focusProperties {
-                // 卡片本身不抢焦点，避免“焦点跑不见”
-                canFocus = false
-                exit = { FocusRequester.Cancel }
-            }
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
-            Text(
-                text = "检测到播放记录：${formatDuration(startPositionMs)}",
-                style = MaterialTheme.typography.bodyLarge,
-                color = TextPrimary
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Button(
-                    onClick = onContinue,
-                    colors = ButtonDefaults.colors(
-                        containerColor = SurfaceDark,
-                        focusedContainerColor = PrimaryYellow,
-                        contentColor = TextPrimary,
-                        focusedContentColor = Color.Black
-                    ),
-                    modifier = Modifier
-                        .focusRequester(continueFocus)
-                        .focusProperties {
-                            left = FocusRequester.Cancel
-                            right = restartFocus
-                            up = FocusRequester.Cancel
-                            down = FocusRequester.Cancel
-                        }
-                        .mousePrimaryClick { onContinue() }
-                        .onFocusChanged { continueFocused = it.isFocused }
-                ) {
-                    Text(
-                        text = "继续播放",
-                        color = if (continueFocused) Color.Black else TextPrimary
-                    )
+            var expanded by remember(mediaId) { mutableStateOf(false) }
+            Column(
+                Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(currentTitle.orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = TextPrimary)
                 }
-                Button(
-                    onClick = onRestart,
-                    colors = ButtonDefaults.colors(
-                        containerColor = SurfaceDark,
-                        focusedContainerColor = PrimaryYellow,
-                        contentColor = TextPrimary,
-                        focusedContentColor = Color.Black
-                    ),
-                    modifier = Modifier
-                        .focusRequester(restartFocus)
-                        .focusProperties {
-                            left = continueFocus
-                            right = closeFocus
-                            up = FocusRequester.Cancel
-                            down = FocusRequester.Cancel
+                currentEpisodeTitle?.takeIf { it.isNotBlank() }?.let { Text(it, color = TextMuted) }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { showSpeedDialog = true }) { Text("${currentSpeed.value}×", color = PrimaryYellow) }
+                    if (mediaId != null && !playingOffline) {
+                        TextButton(onClick = {
+                            playbackLines = null
+                            showLines = true
+                        }) { Text("线路", color = PrimaryYellow) }
+                        if (currentCastUrl.isNotBlank() && (currentDownload == null ||
+                            currentDownload.status == com.lemon.yingshi.tv.data.local.database.entity.OfflineDownloadStatus.FAILED)
+                        ) {
+                            TextButton(onClick = {
+                                downloadsViewModel.enqueue(
+                                    mediaId, currentTitle.orEmpty(), null,
+                                    listOf(CacheEpisode(sessionEpisodeId, currentEpisodeTitle, currentCastUrl))
+                                ) { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_SHORT).show() }
+                            }) { Text("缓存", color = PrimaryYellow) }
+                        } else if (currentDownload != null) {
+                            Text(currentDownload.statusLabel(), Modifier.align(Alignment.CenterVertically).padding(horizontal = 8.dp), color = TextMuted)
                         }
-                        .mousePrimaryClick { onRestart() }
-                        .onFocusChanged { restartFocused = it.isFocused }
-                ) {
-                    Text(
-                        text = "从头开始",
-                        color = if (restartFocused) Color.Black else TextPrimary
-                    )
+                    }
                 }
-                Button(
-                    onClick = onClose,
-                    colors = ButtonDefaults.colors(
-                        containerColor = SurfaceDark,
-                        focusedContainerColor = PrimaryYellow,
-                        contentColor = TextPrimary,
-                        focusedContentColor = Color.Black
-                    ),
-                    modifier = Modifier
-                        .focusRequester(closeFocus)
-                        .focusProperties {
-                            left = restartFocus
-                            right = FocusRequester.Cancel
-                            up = FocusRequester.Cancel
-                            down = FocusRequester.Cancel
+                if (sorted.isNotEmpty()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("选集", Modifier.weight(1f), color = TextPrimary)
+                        TextButton(onClick = { showEpisodeListDialog = true }) { Text("全部 ${sorted.size} 集", color = PrimaryYellow) }
+                    }
+                    LazyRow(state = listState, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(sorted, key = { it.id }) { episode ->
+                            val active = episode.id == sessionEpisodeId
+                            TextButton(
+                                onClick = { selectEpisode(episode) },
+                                modifier = Modifier.background(
+                                    if (active) PrimaryYellow else SurfaceDark, RoundedCornerShape(8.dp)
+                                )
+                            ) {
+                                Text(EpisodeLabelFormatter.cellLabel(episode.episodeNumber, episode.title),
+                                    color = if (active) Color.Black else TextPrimary)
+                            }
                         }
-                        .mousePrimaryClick { onClose() }
-                        .onFocusChanged { closeFocused = it.isFocused }
-                ) {
-                    Text(
-                        text = "关闭",
-                        color = if (closeFocused) Color.Black else TextPrimary
-                    )
+                    }
                 }
-                Spacer(modifier = Modifier.weight(1f))
+                Text("简介", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                 Text(
-                    text = "8秒后自动关闭",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.6f),
-                    modifier = Modifier.align(Alignment.CenterVertically)
+                    overview?.ifBlank { "暂无简介" } ?: if (mediaId == null) "暂无简介" else "正在加载简介…",
+                    color = TextMuted,
+                    maxLines = if (expanded) Int.MAX_VALUE else 3,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                 )
+                if (overview.orEmpty().length > 60) {
+                    TextButton(onClick = { expanded = !expanded }) {
+                        Text(if (expanded) "收起" else "展开简介", color = PrimaryYellow)
+                    }
+                }
             }
         }
     }
 }
+
 
 // 更新最后交互时间，用于自动隐藏控制栏计时
 private fun updateInteractionTime(setTime: (Long) -> Unit) {
     setTime(System.currentTimeMillis())
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun PortraitPlaybackControls(
+    playerState: PlayerState,
+    canPlayNext: Boolean,
+    onBack: () -> Unit,
+    onTogglePlayback: () -> Unit,
+    onNext: () -> Unit,
+    onSeek: (Long) -> Unit,
+    onFullscreen: () -> Unit,
+    onCast: () -> Unit
+) {
+    val duration = playerState.duration.coerceAtLeast(0)
+    var scrubPosition by remember(duration) { mutableStateOf<Long?>(null) }
+    val position = (scrubPosition ?: playerState.currentPosition).coerceAtLeast(0)
+    Column(
+        modifier = Modifier.fillMaxWidth().background(SurfaceDark).padding(horizontal = 12.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(formatDuration(position), style = MaterialTheme.typography.labelSmall, color = TextPrimary)
+            androidx.compose.material3.Slider(
+                value = if (duration > 0) (position.toDouble() / duration).toFloat().coerceIn(0f, 1f) else 0f,
+                onValueChange = { scrubPosition = (it.toDouble() * duration).toLong() },
+                onValueChangeFinished = {
+                    scrubPosition?.let(onSeek)
+                    scrubPosition = null
+                },
+                modifier = Modifier.weight(1f),
+                enabled = duration > 0,
+                colors = androidx.compose.material3.SliderDefaults.colors(
+                    thumbColor = PrimaryYellow,
+                    activeTrackColor = PrimaryYellow,
+                    inactiveTrackColor = TextMuted.copy(alpha = 0.35f)
+                )
+            )
+            Text(formatDuration(duration), style = MaterialTheme.typography.labelSmall, color = TextPrimary)
+        }
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            PortraitControlIcon(Icons.Default.ArrowBack, "返回", onBack)
+            PortraitControlIcon(
+                if (playerState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                if (playerState.isPlaying) "暂停" else "播放",
+                onTogglePlayback
+            )
+            PortraitControlIcon(Icons.Default.SkipNext, "下一集", onNext, enabled = canPlayNext)
+            PortraitControlIcon(Icons.Default.Cast, "投屏", onCast)
+            PortraitControlIcon(Icons.Default.ScreenRotation, "全屏", onFullscreen)
+        }
+    }
+}
+
+@Composable
+private fun PortraitControlIcon(icon: ImageVector, label: String, onClick: () -> Unit, enabled: Boolean = true) {
+    androidx.compose.material3.IconButton(onClick = onClick, enabled = enabled) {
+        androidx.compose.material3.Icon(
+            icon, contentDescription = label,
+            tint = if (enabled) TextPrimary else TextMuted.copy(alpha = 0.45f),
+            modifier = Modifier.size(22.dp)
+        )
+    }
 }
 
 @OptIn(ExperimentalComposeUiApi::class)
@@ -2059,7 +2054,8 @@ private fun PlayerControls(
                 )
                 PlayerEdgeIcon(
                     icon = Icons.Default.ScreenRotation,
-                    description = "旋转",
+                    description = if (LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE)
+                        "退出全屏" else "全屏",
                     onFocusChanged = onBottomButtonFocusChanged
                 ) {
                     onUpdateInteractionTime()
