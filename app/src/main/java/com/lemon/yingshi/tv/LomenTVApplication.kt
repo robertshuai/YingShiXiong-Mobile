@@ -55,9 +55,10 @@ class LomenTVApplication : android.app.Application() {
                 }
                 .memoryCache {
                     MemoryCache.Builder(this)
-                        .maxSizePercent(0.10)
+                        .maxSizePercent(0.22)
                         .build()
                 }
+                .crossfade(140)
                 .build()
         )
     }

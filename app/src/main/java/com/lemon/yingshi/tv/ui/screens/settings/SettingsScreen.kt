@@ -1,6 +1,12 @@
 package com.lemon.yingshi.tv.ui.screens.settings
 
+import com.lemon.yingshi.tv.ui.components.MobilePageTopBar
+import com.lemon.yingshi.tv.ui.components.MobileSelectableChip
 import com.lemon.yingshi.tv.ui.components.touchTap
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import com.lemon.yingshi.tv.BuildConfig
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -135,12 +141,13 @@ private fun FocusRequester.tryRequestFocus(): Boolean =
         true
     }.getOrDefault(false)
 
-@OptIn(ExperimentalTvMaterial3Api::class)
+@OptIn(ExperimentalTvMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun SettingsScreen(
     onNavigateBack: () -> Unit
 ) {
-    var selectedCategory by remember { mutableIntStateOf(0) }
+    val tabRowState = rememberLazyListState()
+    val settingsScope = rememberCoroutineScope()
     
     // 焦点管理
     val sidebarFocusRequester = remember { FocusRequester() }
@@ -162,13 +169,19 @@ fun SettingsScreen(
     var showClearPrivacyDialog by remember { mutableStateOf(false) }
     var showSuccessMessage by remember { mutableStateOf<String?>(null) }
     
-    val categories = listOf(
-        SettingCategory("资源管理", Icons.Default.CloudUpload),
-        SettingCategory("首页设置", Icons.Default.Settings),
-        SettingCategory("隐私设置", Icons.Default.VisibilityOff),
-        SettingCategory("播放设置", Icons.Default.PlayArrow),
-        SettingCategory("关于应用", Icons.Default.Info)
-    )
+    val categories = remember {
+        listOf(
+            SettingCategory("资源管理", Icons.Default.CloudUpload),
+            SettingCategory("首页设置", Icons.Default.Settings),
+            SettingCategory("隐私设置", Icons.Default.VisibilityOff),
+            SettingCategory("播放设置", Icons.Default.PlayArrow),
+            SettingCategory("关于应用", Icons.Default.Info)
+        )
+    }
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { categories.size })
+    LaunchedEffect(pagerState.currentPage) {
+        runCatching { tabRowState.animateScrollToItem((pagerState.currentPage - 1).coerceAtLeast(0)) }
+    }
 
     val configuration = LocalConfiguration.current
     val compactScale = remember(configuration.screenHeightDp, configuration.screenWidthDp) {
@@ -182,88 +195,58 @@ fun SettingsScreen(
     ) {
         CompositionLocalProvider(LocalCompactUiScale provides compactScale) {
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
+            modifier = Modifier.fillMaxSize()
         ) {
-            // 手机竖屏顶部标题栏（底部导航常驻，无需侧边返回键）
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .width(4.dp)
-                        .height(22.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(PrimaryYellow)
-                )
-                Spacer(modifier = Modifier.width(12.dp))
-                Text(
-                    text = "设置中心",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = TextPrimary
-                )
-            }
+            MobilePageTopBar(
+                title = "设置中心",
+                subtitle = "管理片源、播放体验与隐私偏好"
+            )
 
-            // 手机竖屏横向分类标签栏（移除 TV 左侧边栏）
             LazyRow(
+                state = tabRowState,
                 modifier = Modifier.fillMaxWidth(),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 itemsIndexed(categories) { index, category ->
-                    val selected = index == selectedCategory
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (selected) PrimaryYellow else Color(0xFF1A1F29))
-                            .clickable { selectedCategory = index }
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = category.icon,
-                            contentDescription = category.name,
-                            tint = if (selected) Color.Black else TextSecondary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = category.name,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (selected) Color.Black else TextPrimary
-                        )
-                    }
+                    val selected = index == pagerState.currentPage
+                    MobileSelectableChip(
+                        label = category.name,
+                        selected = selected,
+                        leadingIcon = category.icon,
+                        onClick = {
+                            settingsScope.launch { pagerState.animateScrollToPage(index) }
+                        }
+                    )
                 }
             }
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            // 全宽内容区
-            SettingsContent(
-                selectedCategory = selectedCategory,
-                onShowSortDialog = { showSortDialog = true },
-                onShowClearCacheDialog = { showClearCacheDialog = true },
-                onShowClearWatchHistoryDialog = { showClearWatchHistoryDialog = true },
-                onShowVersionUpdateDialog = { showVersionUpdateDialog = true },
-                onShowClearPlaybackStatsDialog = { showClearPlaybackStatsDialog = true },
-                onShowKeywordsDialog = { showKeywordsDialog = true },
-                onShowHideCategoriesDialog = { showHideCategoriesDialog = true },
-                onShowClearPrivacyDialog = { showClearPrivacyDialog = true },
-                onShowSuccessMessage = { showSuccessMessage = it },
-                hasUpdate = hasUpdate,
-                versionInfo = versionInfo,
+            HorizontalPager(
+                state = pagerState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f),
-                contentFocusRequester = contentFocusRequester,
-                sidebarFocusRequester = sidebarFocusRequester
-            )
+                    .weight(1f)
+            ) { pageIndex ->
+                SettingsContent(
+                    selectedCategory = pageIndex,
+                    onShowSortDialog = { showSortDialog = true },
+                    onShowClearCacheDialog = { showClearCacheDialog = true },
+                    onShowClearWatchHistoryDialog = { showClearWatchHistoryDialog = true },
+                    onShowVersionUpdateDialog = { showVersionUpdateDialog = true },
+                    onShowClearPlaybackStatsDialog = { showClearPlaybackStatsDialog = true },
+                    onShowKeywordsDialog = { showKeywordsDialog = true },
+                    onShowHideCategoriesDialog = { showHideCategoriesDialog = true },
+                    onShowClearPrivacyDialog = { showClearPrivacyDialog = true },
+                    onShowSuccessMessage = { showSuccessMessage = it },
+                    hasUpdate = hasUpdate,
+                    versionInfo = versionInfo,
+                    modifier = Modifier.fillMaxSize(),
+                    contentFocusRequester = contentFocusRequester,
+                    sidebarFocusRequester = sidebarFocusRequester
+                )
+            }
         }
         }
     }

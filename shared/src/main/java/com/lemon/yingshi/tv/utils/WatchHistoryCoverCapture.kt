@@ -49,21 +49,26 @@ object WatchHistoryCoverCapture {
                 surfaceView.height,
                 Bitmap.Config.RGB_565
             )
-            val latch = CountDownLatch(1)
-            var success = false
-            PixelCopy.request(
-                surfaceView,
-                bitmap,
-                { result ->
-                    success = result == PixelCopy.SUCCESS
-                    latch.countDown()
-                },
-                Handler(Looper.getMainLooper())
-            )
-            latch.await(CAPTURE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            if (success) bitmap else {
-                bitmap.recycle()
-                null
+            val handlerThread = android.os.HandlerThread("PixelCopyCapture").apply { start() }
+            try {
+                val latch = CountDownLatch(1)
+                var success = false
+                PixelCopy.request(
+                    surfaceView,
+                    bitmap,
+                    { result ->
+                        success = result == PixelCopy.SUCCESS
+                        latch.countDown()
+                    },
+                    Handler(handlerThread.looper)
+                )
+                latch.await(CAPTURE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                if (success) bitmap else {
+                    bitmap.recycle()
+                    null
+                }
+            } finally {
+                handlerThread.quitSafely()
             }
         }.getOrNull()
     }

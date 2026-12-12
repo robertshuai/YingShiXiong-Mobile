@@ -1,14 +1,17 @@
 ﻿package com.lemon.yingshi.tv.ui
 
+import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,22 +40,32 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.statusBarColor = AndroidColor.TRANSPARENT
+        window.navigationBarColor = AndroidColor.parseColor("#10141D")
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
 
         setContent {
             LomenTVTheme {
-                var showSplash by remember { mutableStateOf(true) }
+                var showSplash by remember { mutableStateOf(savedInstanceState == null) }
                 LaunchedEffect(Unit) {
-                    delay(400)
-                    showSplash = false
+                    if (showSplash) {
+                        delay(260)
+                        showSplash = false
+                    }
                 }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(BackgroundDark)
-                        .statusBarsPadding()
                 ) {
                     LomenTVNavigation()
-                    if (showSplash) {
+                    AnimatedVisibility(
+                        visible = showSplash,
+                        exit = fadeOut(animationSpec = tween(durationMillis = 220))
+                    ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -63,7 +76,7 @@ class MainActivity : ComponentActivity() {
                                 painter = painterResource(R.drawable.splash_logo),
                                 contentDescription = null,
                                 contentScale = ContentScale.Fit,
-                                modifier = Modifier.size(160.dp)
+                                modifier = Modifier.size(144.dp)
                             )
                         }
                     }

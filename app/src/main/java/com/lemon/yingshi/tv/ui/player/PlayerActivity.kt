@@ -1,18 +1,28 @@
 ﻿package com.lemon.yingshi.tv.ui.player
 
-import android.os.Bundle
+import android.app.PictureInPictureParams
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.os.Build
+import android.os.Bundle
 import android.util.Log
+import android.util.Rational
 import android.view.KeyEvent
+import android.view.WindowManager
+import android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN
 import android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.lemon.yingshi.tv.R
 import com.lemon.yingshi.tv.ui.theme.BackgroundDark
 import com.lemon.yingshi.tv.ui.theme.LomenTVTheme
@@ -21,6 +31,8 @@ import dagger.hilt.android.AndroidEntryPoint
 @AndroidEntryPoint
 class PlayerActivity : ComponentActivity() {
     private var globalKeyHandler: ((KeyEvent) -> Boolean)? = null
+    private var isInPipModeState by mutableStateOf(false)
+    private var isActivelyPlayingForPip: Boolean = false
 
     companion object {
         const val EXTRA_VIDEO_URL = "extra_video_url"
@@ -38,8 +50,14 @@ class PlayerActivity : ComponentActivity() {
         installCrashProbe()
 
         window.setBackgroundDrawableResource(R.color.background_dark)
-
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        applySystemBarsForOrientation(resources.configuration)
 
         val videoUrl = intent.getStringExtra(EXTRA_VIDEO_URL) ?: ""
         val title = intent.getStringExtra(EXTRA_TITLE)
@@ -69,6 +87,9 @@ class PlayerActivity : ComponentActivity() {
                         episodeId = episodeId,
                         startPosition = startPosition,
                         window = window,
+                        isInPipMode = isInPipModeState,
+                        canEnterPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O,
+                        onEnterPip = { tryEnterPipMode() },
                         onBackPressed = { finish() },
                         onRotate = {
                             requestedOrientation = if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
@@ -78,6 +99,7 @@ class PlayerActivity : ComponentActivity() {
                             }
                         },
                         onKeepScreenOnChanged = { keepScreenOn ->
+                            isActivelyPlayingForPip = keepScreenOn
                             if (keepScreenOn) window.addFlags(FLAG_KEEP_SCREEN_ON)
                             else window.clearFlags(FLAG_KEEP_SCREEN_ON)
                         },
@@ -88,6 +110,62 @@ class PlayerActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    private fun tryEnterPipMode(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        return runCatching {
+            val params = PictureInPictureParams.Builder()
+                .setAspectRatio(Rational(16, 9))
+                .build()
+            enterPictureInPictureMode(params)
+        }.getOrDefault(false)
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (isActivelyPlayingForPip && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !isInPictureInPictureMode) {
+            tryEnterPipMode()
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applySystemBarsForOrientation(newConfig)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            applySystemBarsForOrientation(resources.configuration)
+        }
+    }
+
+    private fun applySystemBarsForOrientation(config: Configuration) {
+        val isLandscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.isAppearanceLightStatusBars = false
+        controller.isAppearanceLightNavigationBars = false
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (isLandscape || isInPipModeState) {
+            @Suppress("DEPRECATION")
+            window.addFlags(FLAG_FULLSCREEN)
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            @Suppress("DEPRECATION")
+            window.clearFlags(FLAG_FULLSCREEN)
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        isInPipModeState = isInPictureInPictureMode
+        applySystemBarsForOrientation(newConfig)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {

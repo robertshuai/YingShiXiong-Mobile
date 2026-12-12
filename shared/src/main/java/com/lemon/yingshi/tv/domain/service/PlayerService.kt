@@ -139,21 +139,22 @@ class PlayerService @Inject constructor(
 
             val mediaSourceFactory = playerDataSourceFactory.createMediaSourceFactory()
 
-            // 创建渲染器工厂 - 关键修改：强制使用软件解码器
-            // 在模拟器上，硬件解码器 (OMX.qcom) 通常是假的或不完整，导致黑屏
-            // 解决方案：完全禁用硬件解码器，只使用 FFmpeg 扩展
+            // 真机默认优先使用系统 MediaCodec 硬件解码（低发热、高帧率、省电），遇到不兼容编码自动回退 FFmpeg；
+            // 仅在模拟器上（OMX 假硬解容易黑屏）优先使用 FFmpeg 扩展解码器。
+            val extensionMode = if (memoryProfile.isEmulator) {
+                DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+            } else {
+                DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+            }
             val renderersFactory = DefaultRenderersFactory(context).apply {
-                // EXTENSION_RENDERER_MODE_PREFER = 2: 优先使用扩展解码器 (FFmpeg)
-                // 这会告诉 ExoPlayer 优先选择 FFmpeg 而不是硬件解码器
-                setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
-                
-                // 启用解码器回退：确保硬件解码失败时使用 FFmpeg
+                setExtensionRendererMode(extensionMode)
                 setEnableDecoderFallback(true)
-                
-                // 允许视频轨道切换时的缓冲时间
                 setAllowedVideoJoiningTimeMs(5000)
             }
-            android.util.Log.d("PlayerService", "RenderersFactory configured - FORCED SOFTWARE DECODING WITH FFMPEG")
+            android.util.Log.d(
+                "PlayerService",
+                "RenderersFactory configured - hardwareFirst=${!memoryProfile.isEmulator}"
+            )
             
             // 注意：由于硬件和软件解码器都不支持某些 HEVC 格式（如 hvc1.2.4.L153.90），
             // 即使启用了回退机制，也可能无法播放。
@@ -809,6 +810,7 @@ class PlayerService @Inject constructor(
 }
 
 private data class PlaybackMemoryProfile(
+    val isEmulator: Boolean,
     val maxVideoWidth: Int,
     val maxVideoHeight: Int,
     val maxVideoBitrate: Int,
@@ -833,6 +835,7 @@ private fun buildPlaybackMemoryProfile(context: Context): PlaybackMemoryProfile 
     return if (constrained) {
         // 更保守：优先稳定，避免播放线程 OOM
         PlaybackMemoryProfile(
+            isEmulator = isEmulator,
             maxVideoWidth = 1920,
             maxVideoHeight = 1080,
             maxVideoBitrate = 8_000_000,
@@ -844,14 +847,15 @@ private fun buildPlaybackMemoryProfile(context: Context): PlaybackMemoryProfile 
         )
     } else {
         PlaybackMemoryProfile(
+            isEmulator = false,
             maxVideoWidth = 3840,
             maxVideoHeight = 2160,
             maxVideoBitrate = 20_000_000,
             forceHighestBitrate = true,
             minBufferMs = 15_000,
             maxBufferMs = 45_000,
-            bufferForPlaybackMs = 2_000,
-            bufferForPlaybackAfterRebufferMs = 3_000
+            bufferForPlaybackMs = 1_500,
+            bufferForPlaybackAfterRebufferMs = 2_500
         )
     }
 }

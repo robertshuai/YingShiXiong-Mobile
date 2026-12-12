@@ -3,30 +3,28 @@ package com.lemon.yingshi.tv.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.tv.material3.ExperimentalTvMaterial3Api
-import androidx.tv.material3.Icon
 import coil.compose.AsyncImage
+import coil.compose.AsyncImagePainter
 import coil.request.ImageRequest
 import com.lemon.yingshi.tv.ui.theme.SurfaceDark
-import com.lemon.yingshi.tv.ui.theme.SurfaceVariant
 import com.lemon.yingshi.tv.ui.theme.TextMuted
 
-@OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 fun VodPosterImage(
     posterUrl: String?,
@@ -36,58 +34,63 @@ fun VodPosterImage(
     contentScale: ContentScale = ContentScale.Crop,
     showFocusPlayIcon: Boolean = false,
     isFocused: Boolean = false,
-    iconSize: Dp = 48.dp,
-    /** 首页网格默认关 crossfade，减少同时解码时的合成抖动 */
-    crossfade: Boolean = false,
+    iconSize: Dp = 36.dp,
+    /** 详情页头图等全宽大图设为 true，使用高清解码尺寸避免模糊 */
+    highRes: Boolean = false,
+    crossfade: Boolean = true,
     overlay: @Composable BoxScope.() -> Unit = {}
 ) {
     val context = LocalContext.current
-    val density = LocalDensity.current
     val imageUrl = posterUrl?.takeIf { it.isNotBlank() }
         ?: thumbUrl?.takeIf { it.isNotBlank() }
 
-    BoxWithConstraints(modifier = modifier) {
-        // 按实际显示尺寸解码，避免原图全分辨率塞满内存（模拟器尤其卡）
-        val decodeW = remember(maxWidth) {
-            with(density) {
-                maxWidth.roundToPx().coerceIn(120, 360)
-            }
-        }
-        val decodeH = remember(maxHeight) {
-            with(density) {
-                maxHeight.roundToPx().coerceIn(180, 540)
-            }
-        }
+    val decodeWidth = if (highRes) 1080 else 420
+    val decodeHeight = if (highRes) 1560 else 630
 
-        VodPosterSkeleton(modifier = Modifier.fillMaxSize())
+    var loadState by remember(imageUrl) {
+        mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty)
+    }
 
-        if (imageUrl != null) {
+    val request = remember(context, imageUrl, decodeWidth, decodeHeight, crossfade) {
+        imageUrl?.let { url ->
+            ImageRequest.Builder(context)
+                .data(url)
+                .size(decodeWidth, decodeHeight)
+                .crossfade(if (crossfade) 140 else 0)
+                .build()
+        }
+    }
+
+    Box(modifier = modifier.background(SurfaceDark)) {
+        if (request == null || loadState is AsyncImagePainter.State.Error) {
+            if (!isFocused) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Movie,
+                        contentDescription = null,
+                        tint = TextMuted.copy(alpha = 0.45f),
+                        modifier = Modifier.size(iconSize)
+                    )
+                }
+            }
+        } else {
+            if (loadState !is AsyncImagePainter.State.Success) {
+                VodPosterSkeleton(modifier = Modifier.fillMaxSize())
+            }
             AsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(imageUrl)
-                    .size(decodeW, decodeH)
-                    .crossfade(crossfade)
-                    .build(),
+                model = request,
                 contentDescription = contentDescription,
                 modifier = Modifier.fillMaxSize(),
-                contentScale = contentScale
+                contentScale = contentScale,
+                onState = { loadState = it }
             )
-        } else if (!isFocused) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    Icons.Default.PlayArrow,
-                    contentDescription = null,
-                    tint = TextMuted,
-                    modifier = Modifier.size(iconSize)
-                )
-            }
         }
 
-        if (showFocusPlayIcon) {
-            MediaCardFocusPlayIcon(isFocused = isFocused, iconSize = iconSize)
+        if (showFocusPlayIcon && isFocused) {
+            MediaCardFocusPlayIcon(isFocused = true, iconSize = iconSize)
         }
         overlay()
     }
@@ -96,14 +99,6 @@ fun VodPosterImage(
 @Composable
 fun VodPosterSkeleton(modifier: Modifier = Modifier) {
     Box(
-        modifier = modifier.background(
-            Brush.verticalGradient(
-                colors = listOf(
-                    SurfaceVariant,
-                    SurfaceDark,
-                    SurfaceVariant.copy(alpha = 0.85f)
-                )
-            )
-        )
+        modifier = modifier.background(rememberShimmerBrush())
     )
 }

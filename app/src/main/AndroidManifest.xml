@@ -63,9 +63,10 @@
         <!-- Player Activity -->
         <activity
             android:name=".ui.player.PlayerActivity"
-            android:configChanges="orientation|screenSize|smallestScreenSize"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
             android:exported="false"
             android:screenOrientation="sensorPortrait"
+            android:supportsPictureInPicture="true"
             android:theme="@style/Theme.LomenTV.Fullscreen" />
 
         <!-- FileProvider for APK installation -->

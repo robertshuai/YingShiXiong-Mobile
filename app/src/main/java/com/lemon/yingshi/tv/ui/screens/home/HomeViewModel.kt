@@ -50,6 +50,12 @@ class HomeViewModel @Inject constructor(
         }
     }
 
+    fun deleteWatchHistory(historyId: String) {
+        viewModelScope.launch {
+            watchHistoryService.deleteWatchHistory(historyId)
+        }
+    }
+
     suspend fun getPlaybackInfo(mediaId: String, episodeId: String?) =
         watchHistoryService.getPlaybackInfo(mediaId, episodeId)
 }

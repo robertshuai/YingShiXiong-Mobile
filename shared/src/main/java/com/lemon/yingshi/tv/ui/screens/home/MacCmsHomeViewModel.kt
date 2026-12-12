@@ -65,6 +65,17 @@ enum class HomeDiscoverTab(val label: String, val mediaType: MediaType?) {
     }
 }
 
+data class MobileCategoryFeed(
+    val key: String,
+    val items: List<MacCmsVodItem> = emptyList(),
+    val page: Int = 1,
+    val pageCount: Int = 1,
+    val total: Int = 0,
+    val isLoading: Boolean = false,
+    val isLoadingMore: Boolean = false,
+    val error: String? = null
+)
+
 data class MacCmsHomeUiState(
     val isLoading: Boolean = false,
     val isLoadingSections: Boolean = false,
@@ -81,6 +92,7 @@ data class MacCmsHomeUiState(
     val discoverPageCount: Int = 1,
     val discoverTotal: Int = 0,
     val isDiscoverLoading: Boolean = false,
+    val isDiscoverLoadingMore: Boolean = false,
     val discoverError: String? = null,
     /** 最新推荐接口已确认无数据：Tab 置灰并移到发现栏末尾 */
     val isDiscoverRecommendEmpty: Boolean = false,
@@ -92,6 +104,8 @@ data class MacCmsHomeUiState(
     val categoryPanelTotal: Int = 0,
     val isCategoryPanelLoading: Boolean = false,
     val categoryPanelError: String? = null,
+    /** 移动端 HorizontalPager 各分类独立无限滚动状态 */
+    val mobileCategoryFeeds: Map<String, MobileCategoryFeed> = emptyMap(),
     val error: String? = null
 )
 
@@ -1337,6 +1351,157 @@ class MacCmsHomeViewModel @Inject constructor(
             page = page.coerceAtLeast(1),
             pageSize = HOME_CATEGORY_PAGE_SIZE
         )
+    }
+
+    /** 移动端首页发现区触底无限加载下一页（追加而非替换） */
+    fun loadMoreDiscover() {
+        val state = _uiState.value
+        if (!state.isConfigured || state.isDiscoverLoading || state.isDiscoverLoadingMore) return
+        if (state.discoverPage >= state.discoverPageCount) return
+
+        val tab = state.discoverTab
+        val nextPage = state.discoverPage + 1
+        val generation = homeLoadGeneration
+        _uiState.update { it.copy(isDiscoverLoadingMore = true) }
+
+        viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    fetchDiscover(tab = tab, page = nextPage)
+                }
+                if (generation != homeLoadGeneration || _uiState.value.discoverTab != tab) {
+                    _uiState.update { it.copy(isDiscoverLoadingMore = false) }
+                    return@launch
+                }
+                val merged = (_uiState.value.discoverItems + result.items).distinctBy { it.vodId }
+                val cappedPageCount = if (tab == HomeDiscoverTab.RECOMMEND) {
+                    result.pageCount.coerceAtLeast(1)
+                } else {
+                    result.pageCount.coerceIn(1, HOME_DISCOVER_MAX_PAGES)
+                }
+                _uiState.update {
+                    it.copy(
+                        discoverItems = merged,
+                        discoverPage = nextPage.coerceAtMost(cappedPageCount),
+                        discoverPageCount = cappedPageCount,
+                        isDiscoverLoadingMore = false,
+                        discoverError = null
+                    )
+                }
+            } catch (_: Exception) {
+                _uiState.update { it.copy(isDiscoverLoadingMore = false) }
+            }
+        }
+    }
+
+    /** 移动端 HorizontalPager 各分类独立首屏加载 / 下拉刷新 */
+    fun ensureMobileCategoryFeed(item: HomeSidebarItem, forceRefresh: Boolean = false) {
+        if (!item.isCategory) return
+        val key = item.key
+        val current = _uiState.value.mobileCategoryFeeds[key]
+        if (!forceRefresh && current != null && (current.items.isNotEmpty() || current.isLoading)) {
+            return
+        }
+        val generation = homeLoadGeneration
+        viewModelScope.launch {
+            val cached = if (!forceRefresh) hydrateCategoryFromCache(key, 1) else null
+            _uiState.update { state ->
+                val prev = state.mobileCategoryFeeds[key] ?: MobileCategoryFeed(key = key)
+                val updated = prev.copy(
+                    items = cached?.items?.ifEmpty { prev.items } ?: prev.items,
+                    page = 1,
+                    pageCount = cached?.pageCount?.coerceAtLeast(1) ?: prev.pageCount,
+                    total = cached?.total ?: prev.total,
+                    isLoading = true,
+                    isLoadingMore = false,
+                    error = null
+                )
+                state.copy(mobileCategoryFeeds = state.mobileCategoryFeeds + (key to updated))
+            }
+            try {
+                if (forceRefresh) {
+                    withContext(Dispatchers.IO) {
+                        val raw = macCmsRepository.fetchTaxonomy(forceRefresh = true)
+                        val keywords = privacyPreferences.filterKeywords.first()
+                        val hiddenIds = privacyPreferences.hiddenTypeIds.first()
+                        cachedTaxonomy = raw.applyPrivacyFilter(keywords, hiddenIds)
+                    }
+                }
+                val result = withContext(Dispatchers.IO) { fetchCategoryPanel(item, 1) }
+                if (generation != homeLoadGeneration) return@launch
+                val pageCount = result.pageCount.coerceAtLeast(1)
+                rememberCategoryPage(key, 1, result.items, result.total, pageCount)
+                _uiState.update { state ->
+                    val updated = MobileCategoryFeed(
+                        key = key,
+                        items = result.items.distinctBy { it.vodId },
+                        page = 1,
+                        pageCount = pageCount,
+                        total = result.total,
+                        isLoading = false,
+                        isLoadingMore = false,
+                        error = if (result.items.isEmpty()) result.error else null
+                    )
+                    state.copy(mobileCategoryFeeds = state.mobileCategoryFeeds + (key to updated))
+                }
+            } catch (e: Exception) {
+                if (generation != homeLoadGeneration) return@launch
+                _uiState.update { state ->
+                    val prev = state.mobileCategoryFeeds[key] ?: MobileCategoryFeed(key = key)
+                    val updated = prev.copy(
+                        isLoading = false,
+                        isLoadingMore = false,
+                        error = if (prev.items.isEmpty()) {
+                            MacCmsErrorMessages.fromThrowable(e, "加载${item.label}失败")
+                        } else null
+                    )
+                    state.copy(mobileCategoryFeeds = state.mobileCategoryFeeds + (key to updated))
+                }
+            }
+        }
+    }
+
+    /** 移动端分类页触底自动追加下一页 */
+    fun loadMoreMobileCategory(item: HomeSidebarItem) {
+        if (!item.isCategory) return
+        val key = item.key
+        val feed = _uiState.value.mobileCategoryFeeds[key] ?: return
+        if (feed.isLoading || feed.isLoadingMore || feed.page >= feed.pageCount) return
+
+        val nextPage = feed.page + 1
+        val generation = homeLoadGeneration
+        _uiState.update { state ->
+            state.copy(
+                mobileCategoryFeeds = state.mobileCategoryFeeds + (key to feed.copy(isLoadingMore = true))
+            )
+        }
+        viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { fetchCategoryPanel(item, nextPage) }
+                if (generation != homeLoadGeneration) return@launch
+                val pageCount = result.pageCount.coerceAtLeast(1)
+                _uiState.update { state ->
+                    val latest = state.mobileCategoryFeeds[key] ?: feed
+                    val merged = (latest.items + result.items).distinctBy { it.vodId }
+                    val updated = latest.copy(
+                        items = merged,
+                        page = nextPage.coerceAtMost(pageCount),
+                        pageCount = pageCount,
+                        total = result.total.takeIf { it > 0 } ?: latest.total,
+                        isLoadingMore = false,
+                        error = null
+                    )
+                    state.copy(mobileCategoryFeeds = state.mobileCategoryFeeds + (key to updated))
+                }
+            } catch (_: Exception) {
+                _uiState.update { state ->
+                    val latest = state.mobileCategoryFeeds[key] ?: feed
+                    state.copy(
+                        mobileCategoryFeeds = state.mobileCategoryFeeds + (key to latest.copy(isLoadingMore = false))
+                    )
+                }
+            }
+        }
     }
 
     companion object {
